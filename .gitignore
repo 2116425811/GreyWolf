@@ -18,3 +18,6 @@ local.properties
 _debug*.png
 *.apk
 *.aab
+
+*.bak
+build_check*.log
