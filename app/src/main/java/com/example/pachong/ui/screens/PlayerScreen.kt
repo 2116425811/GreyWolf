@@ -47,6 +47,7 @@ import com.example.pachong.data.DownloadManager
 import com.example.pachong.data.DouyinItem
 import com.example.pachong.data.QualityOption
 import com.example.pachong.data.VideoItem
+import com.example.pachong.data.VideoPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,6 +79,9 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
     var showQualityMenu by remember { mutableStateOf(false) }
     var showDlMenu by remember { mutableStateOf(false) }
     var showEpMenu by remember { mutableStateOf(false) }
+    var showPageMenu by remember { mutableStateOf(false) }
+    var pages by remember { mutableStateOf<List<VideoPage>>(emptyList()) }
+    var currentPageIndex by remember { mutableStateOf(0) }
     var currentEpIndex by remember { mutableStateOf(0) }
     var currentEpId by remember { mutableStateOf(video?.epId ?: 0L) }
 
@@ -91,7 +95,7 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                 cid = cid,
                 epId = currentEpId,
                 qn = target,
-                title = video.title,
+                title = if (pages.size > 1) "${video.title}_P${currentPageIndex + 1}" else video.title,
                 sessdata = sessdata
             )
             Toast.makeText(context, "已开始下载，去下载页查看", Toast.LENGTH_SHORT).show()
@@ -108,10 +112,15 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
         loading = true
         try {
             if (isBili) {
-                val (qList, c) = withContext(Dispatchers.IO) {
-                    BiliApi.getPlayQualities(video!!.bvid, sessdata, video.epId)
+                val (qList, c, pgs) = withContext(Dispatchers.IO) {
+                    val list = if (video!!.epId == 0L) BiliApi.fetchPages(video.bvid, sessdata) else emptyList()
+                    val firstCid = list.firstOrNull()?.cid ?: 0L
+                    val (q, cc) = BiliApi.getPlayQualities(video.bvid, sessdata, video.epId, firstCid)
+                    Triple(q, cc, list)
                 }
                 qualities = qList
+                pages = pgs
+                currentPageIndex = 0
                 cid = c
                 selectedQn = qList.firstOrNull { it.qn == selectedQn }?.qn ?: qList.firstOrNull()?.qn ?: 32
             } else {
@@ -239,6 +248,29 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                                     currentEpIndex = index
                                     currentEpId = ep.epId
                                     showEpMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+                if (isBili && pages.size > 1) {
+                    TextButton(onClick = { showPageMenu = true }) {
+                        Text("P${currentPageIndex + 1}", color = Color.White, fontSize = 13.sp)
+                    }
+                    DropdownMenu(expanded = showPageMenu, onDismissRequest = { showPageMenu = false }) {
+                        pages.forEachIndexed { index, pg ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "P${pg.page} ${pg.part}",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                onClick = {
+                                    currentPageIndex = index
+                                    cid = pg.cid
+                                    showPageMenu = false
                                 }
                             )
                         }

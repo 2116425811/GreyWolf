@@ -12,12 +12,54 @@ import java.net.URL
 /** B站 API 封装：热门、播放、搜索、扫码登录 */
 object BiliApi {
 
-    private fun biliGet(urlStr: String, sessdata: String? = null): JSONObject {
+    private var buvidCookie: String? = null
+
+    /**
+     * 没有 buvid3 的设备指纹，view / playurl 这类接口会直接返回 412 风控，
+     * 这里取一次并复用；失败就退回不带指纹（部分接口仍可用）。
+     */
+    @Synchronized
+    private fun ensureBuvid(): String {
+        buvidCookie?.takeIf { it.isNotEmpty() }?.let { return it }
+        val value = try {
+            val spi = biliGet("https://api.bilibili.com/x/frontend/finger/spi", null, withBuvid = false)
+            val data = spi.optJSONObject("data") ?: return ""
+            val b3 = data.optString("b_3")
+            val b4 = data.optString("b_4")
+            buildString {
+                if (b3.isNotEmpty()) append("buvid3=$b3")
+                if (b4.isNotEmpty()) {
+                    if (isNotEmpty()) append("; ")
+                    append("buvid4=$b4")
+                }
+            }
+        } catch (e: Exception) {
+            ""
+        }
+        buvidCookie = value
+        return value
+    }
+
+    private fun biliGet(
+        urlStr: String,
+        sessdata: String? = null,
+        withBuvid: Boolean = true
+    ): JSONObject {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection)
         conn.requestMethod = "GET"
         conn.setRequestProperty("User-Agent", "Mozilla/5.0")
         conn.setRequestProperty("Referer", "https://www.bilibili.com")
-        if (sessdata != null) conn.setRequestProperty("Cookie", "SESSDATA=$sessdata")
+        val cookie = buildString {
+            if (withBuvid) {
+                val b = ensureBuvid()
+                if (b.isNotEmpty()) append(b)
+            }
+            if (sessdata != null) {
+                if (isNotEmpty()) append("; ")
+                append("SESSDATA=$sessdata")
+            }
+        }
+        if (cookie.isNotEmpty()) conn.setRequestProperty("Cookie", cookie)
         conn.connectTimeout = 10000
         conn.readTimeout = 10000
         return JSONObject(conn.inputStream.bufferedReader().readText())
@@ -41,24 +83,34 @@ object BiliApi {
         }
     }
 
-    fun getPlayQualities(bvid: String, sessdata: String?, epId: Long = 0L): Pair<List<QualityOption>, Long> {
+    fun getPlayQualities(
+        bvid: String,
+        sessdata: String?,
+        epId: Long = 0L,
+        pageCid: Long = 0L
+    ): Pair<List<QualityOption>, Long> {
         if (epId > 0L) {
-            // 番剧：用 fnval=404 (DASH) 获取所有清晰度包括4K
+            // 番剧：下载走 MP4(fnval=1)，清晰度必须按 MP4 实际能给的来列
+            // （DASH 列表会列出 1080P+，但 fnval=1 只给 360P，选中后名不副实）
             val probe = biliGet(
-                "https://api.bilibili.com/pgc/player/web/playurl?ep_id=$epId&qn=127&fnval=404",
+                "https://api.bilibili.com/pgc/player/web/playurl?ep_id=$epId&qn=116&fnval=1",
                 sessdata
             )
             val pcode = probe.optInt("code", -1)
             if (pcode != 0) throw Exception("code=$pcode: ${probe.optString("message")}")
-            val data = probe.optJSONObject("result") ?: throw Exception("无清晰度数据")
+            val data = probe.optJSONObject("result") ?: probe.optJSONObject("data")
+                ?: throw Exception("无清晰度数据")
             val qns = data.getJSONArray("accept_quality")
             val descs = data.getJSONArray("accept_description")
+            // accept 列表会包含当前会话给不了的档位，用实际返回的 quality 作为上限
+            val deliverable = data.optInt("quality", 16)
             val list = (0 until qns.length()).map { i ->
                 QualityOption(qns.getInt(i), descs.getString(i))
-            }.filter { it.qn >= 32 }
+            }.filter { it.qn >= 16 && it.qn <= deliverable }
             return list to 0L
         }
-        val cid = biliGet("https://api.bilibili.com/x/web-interface/view?bvid=$bvid", sessdata)
+        val cid = if (pageCid > 0L) pageCid
+        else biliGet("https://api.bilibili.com/x/web-interface/view?bvid=$bvid", sessdata)
             .getJSONObject("data").getLong("cid")
         val probe = biliGet(
             "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=80&fnval=1&platform=html5&high_quality=1",
@@ -73,13 +125,30 @@ object BiliApi {
         return list to cid
     }
 
+    /** 拉取分P列表；单P视频返回空列表 */
+    fun fetchPages(bvid: String, sessdata: String?): List<VideoPage> {
+        return try {
+            val data = biliGet("https://api.bilibili.com/x/web-interface/view?bvid=$bvid", sessdata)
+                .getJSONObject("data")
+            val arr = data.optJSONArray("pages")
+            if (arr == null || arr.length() <= 1) emptyList()
+            else (0 until arr.length()).map { i ->
+                val p = arr.getJSONObject(i)
+                VideoPage(p.optInt("page"), p.optLong("cid"), p.optString("part"))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     fun resolvePlayUrl(bvid: String, cid: Long, qn: Int, sessdata: String?, epId: Long = 0L): String {
         if (epId > 0L) {
             // 播放用 fnval=1 (MP4)，保证音视频完整
             val json = biliGet("https://api.bilibili.com/pgc/player/web/playurl?ep_id=$epId&qn=$qn&fnval=1", sessdata)
             val pcode = json.optInt("code", -999)
             if (pcode != 0) throw Exception("code=$pcode: ${json.optString("message")}")
-            val result = json.optJSONObject("result") ?: throw Exception("无播放数据")
+            val result = json.optJSONObject("result") ?: json.optJSONObject("data")
+                ?: throw Exception("无播放数据")
             return result.getJSONArray("durl").getJSONObject(0).getString("url")
         }
         // 普通视频用 MP4 格式
@@ -114,13 +183,10 @@ object BiliApi {
     }
 
     fun searchVideos(keyword: String, sessdata: String?): List<VideoItem> {
-        val buvid3 = try {
-            val spi = biliGet("https://api.bilibili.com/x/frontend/finger/spi")
-            spi.getJSONObject("data").getString("b_3")
-        } catch (e: Exception) { "" }
+        val buvid = ensureBuvid()
 
         val cookie = buildString {
-            if (buvid3.isNotEmpty()) append("buvid3=$buvid3")
+            if (buvid.isNotEmpty()) append(buvid)
             if (sessdata != null) {
                 if (isNotEmpty()) append("; ")
                 append("SESSDATA=$sessdata")
@@ -136,9 +202,10 @@ object BiliApi {
                 "keyword" to keyword,
                 "page" to "1"
             )
-            val signed = wbiSign(params)
-            val b = doSearchBangumiWithCookie("https://api.bilibili.com/x/web-interface/search/type?$signed", cookie, "[番剧]")
-            results.addAll(0, b)
+            results.addAll(0, withWbiRetry {
+                val signed = wbiSign(params.toMutableMap())
+                doSearchBangumiWithCookie("https://api.bilibili.com/x/web-interface/search/type?$signed", cookie, "[番剧]")
+            })
         } catch (e: Exception) {}
 
         // 搜电影/影视
@@ -148,9 +215,10 @@ object BiliApi {
                 "keyword" to keyword,
                 "page" to "1"
             )
-            val signed = wbiSign(params)
-            val b = doSearchBangumiWithCookie("https://api.bilibili.com/x/web-interface/search/type?$signed", cookie, "[番剧]")
-            results.addAll(0, b)
+            results.addAll(0, withWbiRetry {
+                val signed = wbiSign(params.toMutableMap())
+                doSearchBangumiWithCookie("https://api.bilibili.com/x/web-interface/search/type?$signed", cookie, "[影视]")
+            })
         } catch (e: Exception) {}
 
         // 搜视频（带wbi签名）
@@ -160,9 +228,10 @@ object BiliApi {
                 "keyword" to keyword,
                 "page" to "1"
             )
-            val signed = wbiSign(params)
-            val v = doSearchWithCookie("https://api.bilibili.com/x/web-interface/search/type?$signed", cookie)
-            results.addAll(v)
+            results.addAll(withWbiRetry {
+                val signed = wbiSign(params.toMutableMap())
+                doSearchWithCookie("https://api.bilibili.com/x/web-interface/search/type?$signed", cookie)
+            })
         } catch (e: Exception) {}
 
         if (results.isEmpty()) throw Exception("未找到相关内容")
@@ -204,7 +273,8 @@ object BiliApi {
         conn.connectTimeout = 10000
         conn.readTimeout = 10000
         val json = JSONObject(conn.inputStream.bufferedReader().readText())
-        if (json.getInt("code") != 0) return emptyList()
+        val code = json.getInt("code")
+        if (code != 0) throw Exception("code=$code ${json.optString("message")}")
         val data = json.optJSONObject("data") ?: return emptyList()
         val list = data.optJSONArray("result") ?: return emptyList()
         return (0 until list.length()).map { i ->
@@ -213,7 +283,15 @@ object BiliApi {
             if (pic.startsWith("//")) pic = "https:$pic"
             val title = item.getString("title").replace("<em class=\"keyword\">", "").replace("</em>", "")
             val seasonId = item.optLong("season_id", 0L)
-            val (bvid, epId, eps) = if (seasonId > 0) getBangumiEpInfo(seasonId, cookie) else Triple("", 0L, emptyList())
+            var (bvid, epId, eps) = if (seasonId > 0) getBangumiEpInfo(seasonId, cookie) else Triple("", 0L, emptyList())
+            if (eps.isEmpty()) {
+                val fromSearch = epsFromSearchResult(item)
+                if (fromSearch.isNotEmpty()) {
+                    eps = fromSearch
+                    epId = fromSearch[0].epId
+                    bvid = fromSearch[0].bvid
+                }
+            }
             VideoItem(
                 title = "$title $label",
                 coverUrl = pic,
@@ -224,6 +302,16 @@ object BiliApi {
                 epId = epId,
                 episodes = eps
             )
+        }.filter { it.epId > 0L }
+    }
+
+    /** 搜索结果的 eps 字段兜底：新番/未开播的 season 接口可能返回空集 */
+    private fun epsFromSearchResult(item: JSONObject): List<Episode> {
+        val arr = item.optJSONArray("eps") ?: return emptyList()
+        return (0 until arr.length()).map { i ->
+            val e = arr.getJSONObject(i)
+            val title = e.optString("long_title").ifEmpty { e.optString("title") }
+            Episode(e.optLong("id", 0L), title, "")
         }.filter { it.epId > 0L }
     }
 
@@ -256,16 +344,37 @@ object BiliApi {
 
     private var wbiImgKey: String? = null
     private var wbiSubKey: String? = null
+    private var wbiFetchedAt = 0L
 
-    private fun getWbiKeys(): Pair<String, String> {
-        if (wbiImgKey != null && wbiSubKey != null) return wbiImgKey!! to wbiSubKey!!
+    /** 签名密钥按天轮换，缓存不能无限期使用 */
+    private val wbiTtlMs = 30 * 60 * 1000L
+
+    @Synchronized
+    private fun getWbiKeys(force: Boolean = false): Pair<String, String> {
+        val fresh = wbiImgKey != null && wbiSubKey != null &&
+            System.currentTimeMillis() - wbiFetchedAt < wbiTtlMs
+        if (!force && fresh) return wbiImgKey!! to wbiSubKey!!
         val nav = biliGet("https://api.bilibili.com/x/web-interface/nav")
         val wbiImg = nav.getJSONObject("data").getJSONObject("wbi_img")
         val imgUrl = wbiImg.getString("img_url")
         val subUrl = wbiImg.getString("sub_url")
         wbiImgKey = imgUrl.substringAfterLast("/").substringBefore(".")
         wbiSubKey = subUrl.substringAfterLast("/").substringBefore(".")
+        wbiFetchedAt = System.currentTimeMillis()
         return wbiImgKey!! to wbiSubKey!!
+    }
+
+    /** 签名失效（-352 风控 / -403 / -401）时换新密钥重试一次 */
+    private fun <T> withWbiRetry(block: () -> T): T {
+        return try {
+            block()
+        } catch (e: Exception) {
+            val msg = e.message ?: ""
+            val expired = msg.contains("-352") || msg.contains("-403") || msg.contains("-401")
+            if (!expired) throw e
+            getWbiKeys(force = true)
+            block()
+        }
     }
 
     private fun getMixinKey(imgKey: String, subKey: String): String {
@@ -273,8 +382,8 @@ object BiliApi {
         return wbiMixinKeyEncTab.map { raw[it] }.joinToString("").substring(0, 32)
     }
 
-    private fun wbiSign(params: MutableMap<String, String>): String {
-        val (imgKey, subKey) = getWbiKeys()
+    private fun wbiSign(params: MutableMap<String, String>, force: Boolean = false): String {
+        val (imgKey, subKey) = getWbiKeys(force)
         val mixinKey = getMixinKey(imgKey, subKey)
         params["wts"] = (System.currentTimeMillis() / 1000).toString()
         val sorted = params.toSortedMap()

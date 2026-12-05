@@ -15,8 +15,12 @@ data class VideoItem(
     val viewCount: Long = 0L,
     val danmakuCount: Long = 0L,
     val epId: Long = 0L,
-    val episodes: List<Episode> = emptyList()
+    val episodes: List<Episode> = emptyList(),
+    val pages: List<VideoPage> = emptyList()
 )
+
+/** 普通视频的分P */
+data class VideoPage(val page: Int, val cid: Long, val part: String)
 
 /** 番剧单集 */
 data class Episode(val epId: Long, val title: String, val bvid: String)
