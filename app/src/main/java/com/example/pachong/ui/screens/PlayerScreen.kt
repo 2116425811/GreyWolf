@@ -84,19 +84,17 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
     fun startDownload(qn: Int? = null) {
         if (isBili) {
             val target = qn ?: selectedQn
-            scope.launch(Dispatchers.IO) {
-                try {
-                    val dlUrl = BiliApi.resolvePlayUrl(video!!.bvid, cid, target, sessdata, currentEpId)
-                    DownloadManager.start(context, dlUrl, video.title, sessdata)
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "已开始下载，去下载页查看", Toast.LENGTH_SHORT).show()
-                    }
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "下载失败: ${e.message}", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
+            // 地址解析放到下载引擎内部：恢复下载时需要用最新签名地址重新解析
+            DownloadManager.startBili(
+                context = context,
+                bvid = video!!.bvid,
+                cid = cid,
+                epId = currentEpId,
+                qn = target,
+                title = video.title,
+                sessdata = sessdata
+            )
+            Toast.makeText(context, "已开始下载，去下载页查看", Toast.LENGTH_SHORT).show()
         } else {
             douyinItem?.let {
                 DownloadManager.start(context, it.playUrl, it.title, null)

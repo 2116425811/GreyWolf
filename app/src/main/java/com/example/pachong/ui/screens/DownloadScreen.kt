@@ -61,7 +61,7 @@ fun DownloadScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(tasks, key = { it.url + it.title }) { task ->
+                items(tasks, key = { it.key }) { task ->
                     TaskCard(task = task, sessdata = sessdata, context = context)
                 }
             }
@@ -96,8 +96,8 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { DownloadManager.pause(task.url) }) { Text("暂停") }
-                        TextButton(onClick = { DownloadManager.remove(task.url) }) { Text("删除") }
+                        TextButton(onClick = { DownloadManager.pause(task.key) }) { Text("暂停") }
+                        TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
                     }
                 }
                 "paused" -> {
@@ -111,8 +111,8 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { DownloadManager.resume(context, task.url, sessdata) }) { Text("继续") }
-                        TextButton(onClick = { DownloadManager.remove(task.url) }) { Text("删除") }
+                        TextButton(onClick = { DownloadManager.resume(context, task.key, sessdata) }) { Text("继续") }
+                        TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
                     }
                 }
                 "done" -> {
@@ -120,7 +120,7 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                         Text("已完成", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { openVideo(context, task) }) { Text("打开文件") }
-                        TextButton(onClick = { DownloadManager.remove(task.url) }) { Text("删除") }
+                        TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
                     }
                 }
                 "error" -> {
@@ -132,16 +132,16 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                     Spacer(Modifier.height(4.dp))
                     Row {
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { DownloadManager.resume(context, task.url, sessdata) }) { Text("重试") }
-                        TextButton(onClick = { DownloadManager.remove(task.url) }) { Text("删除") }
+                        TextButton(onClick = { DownloadManager.resume(context, task.key, sessdata) }) { Text("重试") }
+                        TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
                     }
                 }
                 else -> {
                     Row {
                         Text("等待开始", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { DownloadManager.resume(context, task.url, sessdata) }) { Text("开始") }
-                        TextButton(onClick = { DownloadManager.remove(task.url) }) { Text("删除") }
+                        TextButton(onClick = { DownloadManager.resume(context, task.key, sessdata) }) { Text("开始") }
+                        TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
                     }
                 }
             }

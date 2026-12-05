@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.padding
+import com.example.pachong.data.DownloadManager
 import com.example.pachong.ui.screens.BiliListScreen
 import com.example.pachong.ui.screens.DouyinScreen
 import com.example.pachong.ui.screens.DownloadScreen
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        DownloadManager.init(this)
         val sp = getSharedPreferences("bili", MODE_PRIVATE)
         val savedSessdata = sp.getString("sessdata", null)
         setContent {

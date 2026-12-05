@@ -3,6 +3,8 @@ package com.example.pachong.data
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.File
+import java.net.HttpURLConnection
 
 /** B站视频条目 */
 data class VideoItem(
@@ -34,12 +36,46 @@ data class DouyinItem(
 /** 下载任务（含 Compose 可观察状态） */
 class DownloadTask(
     val url: String,
-    val title: String
+    val title: String,
+    val isBili: Boolean = false,
+    val bvid: String = "",
+    val cid: Long = 0L,
+    val epId: Long = 0L,
+    val qn: Int = 0
 ) {
+    /** 任务唯一标识：B站按视频+分P+清晰度，抖音沿用原地址 */
+    val key: String = if (isBili) "bili:$bvid:$cid:$epId:$qn" else url
+
     var totalBytes by mutableStateOf(0L)
     var downloadedBytes by mutableStateOf(0L)
     var status by mutableStateOf("pending")
     var errorMsg by mutableStateOf("")
     var outputPath by mutableStateOf("")
-    var localFile by mutableStateOf<java.io.File?>(null)
+    var localFile by mutableStateOf<File?>(null)
+
+    // ==== 运行时状态，不参与 Compose 观察 ====
+
+    /** 每次开始下载自增，旧线程凭此判断自己是否已过期 */
+    @Volatile
+    internal var generation: Int = 0
+
+    /** 当前可用的播放地址（B站签名地址会过期，恢复时重新解析） */
+    @Volatile
+    internal var currentUrl: String = url
+
+    /** 本地文件路径，下载开始前确定，便于删除与恢复 */
+    @Volatile
+    internal var filePath: String = ""
+
+    /** 是否在等待并发槽位 */
+    @Volatile
+    internal var queued: Boolean = false
+
+    /** 已确认连续的字节数，断点续传以它为准（分段下载时可能小于已写入总量） */
+    @Volatile
+    internal var safeBytes: Long = -1L
+
+    /** 当前任务持有的连接，暂停/删除时统一断开 */
+    internal val conns: MutableList<HttpURLConnection> =
+        java.util.Collections.synchronizedList(mutableListOf())
 }
