@@ -75,6 +75,16 @@ fun LocalPlayerScreen(uriString: String, title: String, onBack: () -> Unit) {
         }
     }
 
+    fun quit() {
+        // 退出前把方向交还给系统，否则会卡在横屏
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        onBack()
+    }
+
+    androidx.activity.compose.BackHandler {
+        quit()
+    }
+
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
@@ -84,6 +94,10 @@ fun LocalPlayerScreen(uriString: String, title: String, onBack: () -> Unit) {
                 val p = player.currentPosition
                 if (d > 0 && p in 1..(d - 3000)) prefs.edit().putLong(uriString, p).apply()
                 else prefs.edit().remove(uriString).apply()
+            }
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.window?.attributes = activity?.window?.attributes?.apply {
+                screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             player.release()
@@ -229,10 +243,12 @@ fun LocalPlayerScreen(uriString: String, title: String, onBack: () -> Unit) {
                         .padding(top = 8.dp, start = 8.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = {
-                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                        onBack()
-                    }) { Text("返回", color = Color.White) }
+                    TextButton(
+                        onClick = { quit() },
+                        modifier = Modifier
+                            .background(Color(0x66000000))
+                            .padding(horizontal = 4.dp)
+                    ) { Text("‹ 返回", color = Color.White, fontSize = 16.sp) }
                     Text(
                         title,
                         color = Color.White,
