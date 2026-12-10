@@ -31,8 +31,9 @@ object DownloadManager {
 
     private const val MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    // B站 番剧 CDN 会拒绝移动端 UA（实测 403），这里必须用桌面端 UA
     private const val BILI_UA =
-        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
     private const val CONNECT_TIMEOUT = 10_000
     private const val READ_TIMEOUT = 30_000
@@ -532,7 +533,7 @@ object DownloadManager {
         conn.readTimeout = READ_TIMEOUT
         conn.instanceFollowRedirects = true
         conn.setRequestProperty("User-Agent", BILI_UA)
-        conn.setRequestProperty("Referer", "https://www.bilibili.com")
+        conn.setRequestProperty("Referer", refererFor(task))
         conn.setRequestProperty("Origin", "https://www.bilibili.com")
         conn.setRequestProperty("Accept", "*/*")
         conn.setRequestProperty("Accept-Encoding", "identity")
@@ -542,6 +543,13 @@ object DownloadManager {
         conn.setRequestProperty("Range", if (to >= 0) "bytes=$from-$to" else "bytes=$from-")
         task.conns.add(conn)
         return conn
+    }
+
+    /** 番剧用播放页做 Referer，普通视频用视频页，更贴近真实播放请求 */
+    private fun refererFor(task: DownloadTask): String = when {
+        task.epId > 0L -> "https://www.bilibili.com/bangumi/play/ep${task.epId}"
+        task.bvid.isNotEmpty() -> "https://www.bilibili.com/video/${task.bvid}"
+        else -> "https://www.bilibili.com"
     }
 
     private fun totalFromContentRange(value: String?): Long {
