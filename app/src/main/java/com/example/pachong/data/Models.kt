@@ -69,6 +69,8 @@ class DownloadTask(
     /** 完成后的附加说明（例如合并失败已回退），不算错误 */
     var note by mutableStateOf("")
     var outputPath by mutableStateOf("")
+    /** 保存到相册/自定义文件夹后的 Uri；为空表示就是本地文件路径 */
+    var outputUri by mutableStateOf("")
     var localFile by mutableStateOf<File?>(null)
 
     // ==== 运行时状态，不参与 Compose 观察 ====

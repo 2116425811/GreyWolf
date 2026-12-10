@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,6 +28,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -32,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.pachong.data.DownloadManager
+import com.example.pachong.data.DownloadPrefs
 import com.example.pachong.data.DownloadTask
 import com.example.pachong.ui.components.MessageBox
 
@@ -44,12 +52,29 @@ fun DownloadScreen(
 ) {
     val context = LocalContext.current
     val tasks = DownloadManager.tasks
+    var showDest by remember { mutableStateOf(false) }
+    val currentDest = DownloadPrefs.describe(context)
+
+    val treePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            DownloadPrefs.chooseTree(uri.toString())
+        }
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("下载管理") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }
+                navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                actions = { TextButton(onClick = { showDest = true }) { Text("保存位置") } }
             )
         }
     ) { padding ->
@@ -66,6 +91,34 @@ fun DownloadScreen(
                 }
             }
         }
+    }
+
+    if (showDest) {
+        AlertDialog(
+            onDismissRequest = { showDest = false },
+            title = { Text("保存位置") },
+            text = {
+                Column {
+                    Text("当前：$currentDest", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        DownloadPrefs.chooseMode(DownloadPrefs.MODE_GALLERY)
+                        showDest = false
+                    }) { Text("相册 Movies/GreyWolf（推荐）") }
+                    TextButton(onClick = {
+                        DownloadPrefs.chooseMode(DownloadPrefs.MODE_PRIVATE)
+                        showDest = false
+                    }) { Text("应用私有目录（不进相册）") }
+                    TextButton(onClick = {
+                        showDest = false
+                        treePicker.launch(null)
+                    }) { Text("选择文件夹…") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDest = false }) { Text("关闭") }
+            }
+        )
     }
 }
 
@@ -163,16 +216,26 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
 }
 
 private fun openVideo(context: Context, task: DownloadTask) {
-    task.localFile?.let { file ->
-        try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "video/mp4")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(context, "没有找到播放器", Toast.LENGTH_SHORT).show()
+    val uri = when {
+        task.outputUri.isNotEmpty() -> android.net.Uri.parse(task.outputUri)
+        task.localFile != null -> FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            task.localFile!!
+        )
+        else -> null
+    }
+    if (uri == null) {
+        Toast.makeText(context, "文件已被移动或删除", Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/mp4")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, "没有找到播放器", Toast.LENGTH_SHORT).show()
     }
 }

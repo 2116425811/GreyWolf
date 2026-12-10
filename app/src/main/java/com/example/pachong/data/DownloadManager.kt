@@ -85,10 +85,17 @@ object DownloadManager {
                     put("cid", t.cid)
                     put("epId", t.epId)
                     put("qn", t.qn)
-                    put("path", t.filePath.ifEmpty { t.localFile?.absolutePath ?: "" })
+                    put(
+                        "path",
+                        t.outputPath.ifEmpty {
+                            t.filePath.ifEmpty { t.localFile?.absolutePath ?: "" }
+                        }
+                    )
                     put("total", t.totalBytes)
                     put("done", t.downloadedBytes)
                     put("safe", t.safeBytes)
+                    put("status", t.status)
+                    put("uri", t.outputUri)
                 }
             )
         }
@@ -121,6 +128,8 @@ object DownloadManager {
                 if (tasks.any { it.key == t.key }) continue
 
                 t.filePath = file.absolutePath
+                val storedStatus = o.optString("status")
+                val uri = o.optString("uri")
                 val stored = o.optLong("total")
                 val done = o.optLong("done")
                 val safe = o.optLong("safe")
@@ -133,14 +142,27 @@ object DownloadManager {
                 }
                 t.safeBytes = known
                 t.totalBytes = if (stored > 0) stored else size
-                t.downloadedBytes = known
+                t.downloadedBytes = if (uri.isNotEmpty() && stored > 0) stored else known
                 when {
+                    // 已交付到相册/自定义文件夹：暂存文件本来就删了，按记录恢复成已完成
+                    storedStatus == "done" && uri.isNotEmpty() -> {
+                        t.status = "done"
+                        t.outputUri = uri
+                        t.outputPath = uri
+                        t.filePath = ""
+                        t.localFile = null
+                    }
                     // 文件被清理或从没写成：保留记录，标成失败，别让列表变空
                     !exists -> {
                         t.status = "error"
                         t.errorMsg = "本地文件不存在，可重试"
                     }
                     stored > 0 && known >= stored -> {
+                        t.status = "done"
+                        t.localFile = file
+                        t.outputPath = file.absolutePath
+                    }
+                    storedStatus == "done" -> {
                         t.status = "done"
                         t.localFile = file
                         t.outputPath = file.absolutePath
@@ -795,7 +817,7 @@ object DownloadManager {
     }
 
     private fun buildFile(context: Context, task: DownloadTask, qn: Int): File {
-        val dir = File(context.getExternalFilesDir(null), "Movies").apply { mkdirs() }
+        val dir = DownloadPrefs.stagingDir(context)
         val base = task.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(40)
         val suffix = when {
             task.bvid.isNotEmpty() -> "_${task.bvid}_q$qn"
@@ -819,7 +841,7 @@ object DownloadManager {
             task.status = "done"
         }
         persist()
-        copyToGallery(context, file, file.nameWithoutExtension)
+        deliver(context, task, file)
     }
 
     // ==================== 暂停 / 继续 / 删除 ====================
@@ -854,6 +876,7 @@ object DownloadManager {
         task.queued = false
         task.conns.toList().forEach { runCatching { it.disconnect() } }
 
+        deleteOutput(appContext, task)
         task.localFile?.delete()
         if (task.filePath.isNotEmpty()) runCatching { File(task.filePath).delete() }
 
@@ -918,7 +941,7 @@ object DownloadManager {
                 val input = conn.inputStream
 
                 // 保存到应用私有目录
-                val dir = File(context.getExternalFilesDir(null), "Movies").apply { mkdirs() }
+                val dir = DownloadPrefs.stagingDir(context)
                 val safeName = title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(50)
                 val file = File(dir, "$safeName.mp4")
                 if (startByte == 0L) file.delete()
@@ -958,23 +981,78 @@ object DownloadManager {
         }.start()
     }
 
-    private fun copyToGallery(context: Context, file: File, name: String) {
-        try {
-            val resolver = context.contentResolver
-            val collection = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            }
-            val values = android.content.ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, "$name.mp4")
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    put(MediaStore.Video.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_MOVIES}/Bili")
-                    put(MediaStore.Video.Media.IS_PENDING, 1)
+    /**
+     * 按用户设定的保存位置交付文件：
+     * 相册 / 自定义文件夹 → 搬过去并删掉暂存文件（只有一份）；
+     * 应用私有目录 → 原地保留。
+     */
+    private fun deliver(context: Context, task: DownloadTask, file: File) {
+        val base = file.nameWithoutExtension
+        when (DownloadPrefs.mode) {
+            DownloadPrefs.MODE_PRIVATE -> {
+                ui {
+                    task.localFile = file
+                    task.outputPath = file.absolutePath
+                    task.outputUri = ""
                 }
+                persist()
             }
-            val uri = resolver.insert(collection, values) ?: return
+            DownloadPrefs.MODE_TREE -> {
+                val uri = runCatching { copyToTree(context, DownloadPrefs.treeUri, file, "$base.mp4") }
+                    .getOrNull()
+                if (uri != null) {
+                    runCatching { file.delete() }
+                    ui {
+                        task.localFile = null
+                        task.outputUri = uri
+                        task.outputPath = uri
+                    }
+                } else {
+                    ui {
+                        task.localFile = file
+                        task.outputPath = file.absolutePath
+                        task.note = "保存到自定义文件夹失败，文件留在应用目录"
+                    }
+                }
+                persist()
+            }
+            else -> {
+                val uri = runCatching { copyToGallery(context, file, base) }.getOrNull()
+                if (uri != null) {
+                    runCatching { file.delete() }
+                    ui {
+                        task.localFile = null
+                        task.outputUri = uri
+                        task.outputPath = uri
+                    }
+                } else {
+                    ui {
+                        task.localFile = file
+                        task.outputPath = file.absolutePath
+                        task.note = "写入相册失败，文件留在应用目录"
+                    }
+                }
+                persist()
+            }
+        }
+    }
+
+    /** 写入相册 Movies/GreyWolf，返回新条目的 Uri */
+    private fun copyToGallery(context: Context, file: File, name: String): String? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            // Android 9 及以下写相册需要存储权限，直接留在应用目录，避免失败
+            return null
+        }
+        val resolver = context.contentResolver
+        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val values = android.content.ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "$name.mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_MOVIES}/GreyWolf")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        try {
             resolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { input ->
                     val buf = ByteArray(256 * 1024)
@@ -984,14 +1062,46 @@ object DownloadManager {
                         out.write(buf, 0, r)
                     }
                 }
+            } ?: run {
+                resolver.delete(uri, null, null)
+                return null
             }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return uri.toString()
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            return null
+        }
+    }
+
+    /** 写入用户选定的文件夹（SAF），返回新文件 Uri */
+    private fun copyToTree(context: Context, treeUri: String, file: File, name: String): String? {
+        if (treeUri.isEmpty()) return null
+        val tree = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, android.net.Uri.parse(treeUri))
+            ?: return null
+        val target = tree.findFile(name)?.takeIf { it.isFile }
+            ?: tree.createFile("video/mp4", name)
+            ?: return null
+        context.contentResolver.openOutputStream(target.uri)?.use { out ->
+            file.inputStream().use { it.copyTo(out) }
+        } ?: return null
+        return target.uri.toString()
+    }
+
+    /** 删除任务时顺带清掉相册或自定义目录里的文件 */
+    private fun deleteOutput(context: Context?, task: DownloadTask) {
+        val uri = task.outputUri
+        if (uri.isNotEmpty() && context != null) {
+            runCatching {
+                when {
+                    uri.startsWith("content://com.android.providers.media") ||
+                        uri.contains("/media/") -> context.contentResolver.delete(android.net.Uri.parse(uri), null, null)
+                    else -> androidx.documentfile.provider.DocumentFile
+                        .fromSingleUri(context, android.net.Uri.parse(uri))?.delete()
+                }
             }
-        } catch (_: Exception) {
-            // 相册保存失败不影响本地文件下载成功
         }
     }
 }

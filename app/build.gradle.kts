@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.pachong"
         minSdk = 24
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -51,6 +51,8 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // 显式声明 okhttp（源码中直接使用 OkHttpClient，此前仅依赖 Coil 传递依赖）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 自定义下载文件夹（SAF）
+    implementation("androidx.documentfile:documentfile:1.0.1")
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

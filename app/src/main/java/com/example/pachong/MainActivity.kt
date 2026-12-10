@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.padding
 import com.example.pachong.data.DownloadManager
+import com.example.pachong.data.DownloadPrefs
 import com.example.pachong.data.SearchHistory
 import com.example.pachong.ui.screens.BiliListScreen
 import com.example.pachong.ui.screens.DouyinScreen
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         DownloadManager.init(this)
+        DownloadPrefs.init(this)
         SearchHistory.init(this)
         val sp = getSharedPreferences("bili", MODE_PRIVATE)
         val savedSessdata = sp.getString("sessdata", null)
