@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.pachong.data.BiliApi
 import com.example.pachong.data.ImageLoaders
+import com.example.pachong.data.SearchHistory
 import com.example.pachong.data.VideoItem
 import com.example.pachong.ui.components.LoadingBox
 import com.example.pachong.ui.components.MessageBox
@@ -63,6 +64,7 @@ fun SearchScreen(
     var results by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
+    var history by remember { mutableStateOf(SearchHistory.list()) }
 
     fun doSearch() {
         if (keyword.isBlank()) return
@@ -71,6 +73,8 @@ fun SearchScreen(
         scope.launch {
             try {
                 results = withContext(Dispatchers.IO) { BiliApi.searchVideos(keyword, sessdata) }
+                SearchHistory.add(keyword)
+                history = SearchHistory.list()
             } catch (e: Exception) {
                 results = emptyList()
                 errorMsg = e.message ?: "搜索失败"
@@ -103,6 +107,32 @@ fun SearchScreen(
         when {
             loading -> LoadingBox(Modifier.padding(padding))
             results.isEmpty() && errorMsg.isNotEmpty() -> MessageBox(errorMsg, isError = true, modifier = Modifier.padding(padding))
+            results.isEmpty() && history.isNotEmpty() -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("搜索历史", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            SearchHistory.clear()
+                            history = emptyList()
+                        }) { Text("清空") }
+                    }
+                }
+                items(history, key = { it }) { kw ->
+                    TextButton(
+                        onClick = { keyword = kw; doSearch() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(kw, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
             results.isEmpty() -> MessageBox("输入关键词搜索视频", modifier = Modifier.padding(padding))
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),

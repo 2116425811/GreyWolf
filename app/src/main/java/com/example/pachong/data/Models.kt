@@ -25,6 +25,15 @@ data class VideoPage(val page: Int, val cid: Long, val part: String)
 /** 番剧单集 */
 data class Episode(val epId: Long, val title: String, val bvid: String)
 
+/** DASH 流：番剧/高清晰度需要视频流与音频流分开下载再合并 */
+data class DashStreams(
+    val videoUrl: String,
+    val audioUrl: String,
+    val qn: Int,
+    val width: Int,
+    val height: Int
+)
+
 /** 清晰度选项 */
 data class QualityOption(val qn: Int, val desc: String)
 

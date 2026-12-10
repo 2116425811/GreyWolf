@@ -100,6 +100,15 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                         TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
                     }
                 }
+                "merging" -> {
+                    LinearProgressIndicator(progress = { 1f }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "正在合并音视频…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 "paused" -> {
                     val progress = if (task.totalBytes > 0) task.downloadedBytes.toFloat() / task.totalBytes else 0f
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
@@ -117,7 +126,11 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                 }
                 "done" -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("已完成", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            if (task.errorMsg.isNotEmpty()) "已完成 · ${task.errorMsg}" else "已完成",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { openVideo(context, task) }) { Text("打开文件") }
                         TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }

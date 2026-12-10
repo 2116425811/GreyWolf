@@ -89,40 +89,157 @@ object BiliApi {
         epId: Long = 0L,
         pageCid: Long = 0L
     ): Pair<List<QualityOption>, Long> {
-        if (epId > 0L) {
-            // 番剧：下载走 MP4(fnval=1)，清晰度必须按 MP4 实际能给的来列
-            // （DASH 列表会列出 1080P+，但 fnval=1 只给 360P，选中后名不副实）
+        // 番剧按 ep_id 取流，不需要 bvid→cid
+        val cid = if (epId > 0L) 0L else resolveCid(bvid, sessdata, pageCid)
+        val data = mp4Data(bvid, cid, epId, sessdata)
+        val dashIds = runCatching { dashVideoIds(bvid, cid, epId, sessdata) }
+            .getOrDefault(emptySet())
+        return buildQualityList(data, dashIds) to (if (epId > 0L) 0L else cid)
+    }
+
+    /** MP4 单文件通道实际能给的最高档位（下载前判断要不要走 DASH） */
+    fun mp4QualityCap(bvid: String, cid: Long, epId: Long, sessdata: String?): Int {
+        val data = mp4Data(bvid, cid, epId, sessdata)
+        return data.optInt("quality", 16)
+    }
+
+    private fun resolveCid(bvid: String, sessdata: String?, pageCid: Long): Long {
+        if (pageCid > 0L) return pageCid
+        return biliGet("https://api.bilibili.com/x/web-interface/view?bvid=$bvid", sessdata)
+            .getJSONObject("data").getLong("cid")
+    }
+
+    private fun mp4Data(bvid: String, cid: Long, epId: Long, sessdata: String?): JSONObject {
+        val json = if (epId > 0L) {
             val probe = biliGet(
                 "https://api.bilibili.com/pgc/player/web/playurl?ep_id=$epId&qn=116&fnval=1",
                 sessdata
             )
             val pcode = probe.optInt("code", -1)
             if (pcode != 0) throw Exception("code=$pcode: ${probe.optString("message")}")
-            val data = probe.optJSONObject("result") ?: probe.optJSONObject("data")
-                ?: throw Exception("无清晰度数据")
-            val qns = data.getJSONArray("accept_quality")
-            val descs = data.getJSONArray("accept_description")
-            // accept 列表会包含当前会话给不了的档位，用实际返回的 quality 作为上限
-            val deliverable = data.optInt("quality", 16)
-            val list = (0 until qns.length()).map { i ->
-                QualityOption(qns.getInt(i), descs.getString(i))
-            }.filter { it.qn >= 16 && it.qn <= deliverable }
-            return list to 0L
+            probe.optJSONObject("result") ?: probe.optJSONObject("data")
+        } else {
+            biliGet(
+                "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=80&fnval=1&platform=html5&high_quality=1",
+                sessdata
+            ).optJSONObject("data")
         }
-        val cid = if (pageCid > 0L) pageCid
-        else biliGet("https://api.bilibili.com/x/web-interface/view?bvid=$bvid", sessdata)
-            .getJSONObject("data").getLong("cid")
-        val probe = biliGet(
-            "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=80&fnval=1&platform=html5&high_quality=1",
+        return json ?: throw Exception("无清晰度数据")
+    }
+
+    /**
+     * 清晰度列表 = MP4 实际能给的档位 ∪ DASH 里真实存在的档位。
+     * 只列这两条通道都能真下到的档，不做虚标。
+     */
+    private fun buildQualityList(data: JSONObject, dashIds: Set<Int>): List<QualityOption> {
+        val mp4Max = data.optInt("quality", 16)
+        val names = HashMap<Int, String>()
+        val qns = data.optJSONArray("accept_quality")
+        val descs = data.optJSONArray("accept_description")
+        if (qns != null) {
+            for (i in 0 until qns.length()) {
+                val q = qns.optInt(i, 0)
+                if (q > 0) {
+                    val name = descs?.optString(i, "")?.takeIf { it.isNotEmpty() } ?: qnName(q)
+                    names[q] = name
+                }
+            }
+        }
+        return (names.keys + dashIds)
+            .filter { it >= 16 && (it <= mp4Max || dashIds.contains(it)) }
+            .sortedDescending()
+            .map { QualityOption(it, names[it] ?: qnName(it)) }
+    }
+
+    private fun qnName(qn: Int): String = when (qn) {
+        127 -> "超清 8K"
+        126 -> "杜比视界"
+        125 -> "HDR 真彩"
+        120 -> "超清 4K"
+        116 -> "高码率 1080P"
+        112 -> "高清 1080P+"
+        80 -> "高清 1080P"
+        74 -> "高清 720P60"
+        64 -> "高清 720P"
+        32 -> "清晰 480P"
+        16 -> "流畅 360P"
+        else -> "q$qn"
+    }
+
+    /** 取 DASH 的 data/result 节点（番剧与普通视频字段层级不同） */
+    private fun dashData(bvid: String, cid: Long, epId: Long, sessdata: String?): JSONObject? {
+        val json = if (epId > 0L) biliGet(
+            "https://api.bilibili.com/pgc/player/web/playurl?ep_id=$epId&qn=127&fnval=16&fourk=1",
+            sessdata
+        ) else biliGet(
+            "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=127&fnval=16&fourk=1",
             sessdata
         )
-        val data = probe.getJSONObject("data")
-        val qns = data.getJSONArray("accept_quality")
-        val descs = data.getJSONArray("accept_description")
-        val list = (0 until qns.length()).map { i ->
-            QualityOption(qns.getInt(i), descs.getString(i))
-        }.filter { it.qn >= 32 }
-        return list to cid
+        return json.optJSONObject("result") ?: json.optJSONObject("data")
+    }
+
+    /** DASH 里真实存在的视频档位（只列能下的） */
+    private fun dashVideoIds(bvid: String, cid: Long, epId: Long, sessdata: String?): Set<Int> {
+        val data = dashData(bvid, cid, epId, sessdata) ?: return emptySet()
+        val dash = data.optJSONObject("dash") ?: return emptySet()
+        val videos = dash.optJSONArray("video") ?: return emptySet()
+        val ids = mutableSetOf<Int>()
+        for (i in 0 until videos.length()) {
+            val id = videos.getJSONObject(i).optInt("id", 0)
+            if (id > 0) ids.add(id)
+        }
+        return ids
+    }
+
+    /**
+     * 解析可下载的 DASH 视频流与音频流。
+     * 返回 null 表示当前账号/片源没有 DASH（例如未登录的番剧），调用方应回退 MP4。
+     */
+    fun resolveDash(
+        bvid: String,
+        cid: Long,
+        epId: Long,
+        sessdata: String?,
+        maxQn: Int
+    ): DashStreams? {
+        val data = dashData(bvid, cid, epId, sessdata) ?: return null
+        val dash = data.optJSONObject("dash") ?: return null
+        val videos = dash.optJSONArray("video") ?: return null
+        if (videos.length() == 0) return null
+
+        var bestId = -1
+        var best: JSONObject? = null
+        for (i in 0 until videos.length()) {
+            val v = videos.getJSONObject(i)
+            val id = v.optInt("id", 0)
+            if (id <= maxQn && id > bestId) {
+                bestId = id
+                best = v
+            }
+        }
+        val video = best ?: return null
+
+        var audioUrl = ""
+        val audios = dash.optJSONArray("audio")
+        if (audios != null && audios.length() > 0) {
+            var bestBw = -1L
+            for (i in 0 until audios.length()) {
+                val a = audios.getJSONObject(i)
+                val bw = a.optLong("bandwidth", 0L)
+                if (bw > bestBw) {
+                    bestBw = bw
+                    audioUrl = a.optString("baseUrl")
+                }
+            }
+        }
+
+        return DashStreams(
+            videoUrl = video.optString("baseUrl"),
+            audioUrl = audioUrl,
+            qn = bestId,
+            width = video.optInt("width", 0),
+            height = video.optInt("height", 0)
+        )
     }
 
     /** 拉取分P列表；单P视频返回空列表 */

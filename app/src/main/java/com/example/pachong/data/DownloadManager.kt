@@ -66,6 +66,11 @@ object DownloadManager {
 
     private fun persist() = ui { writePrefs() }
 
+    /** Activity 进入后台/销毁时同步落盘，避免进程被杀丢任务列表 */
+    fun flush() {
+        runCatching { writePrefs() }
+    }
+
     private fun writePrefs() {
         val ctx = appContext ?: return
         val arr = JSONArray()
@@ -88,7 +93,7 @@ object DownloadManager {
             )
         }
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(PREFS_KEY, arr.toString()).apply()
+            .edit().putString(PREFS_KEY, arr.toString()).commit()
     }
 
     private fun restore() {
@@ -102,7 +107,7 @@ object DownloadManager {
                 val path = o.optString("path")
                 if (path.isEmpty()) continue
                 val file = File(path)
-                if (!file.exists() || file.length() == 0L) continue
+                val exists = file.exists() && file.length() > 0L
 
                 val t = DownloadTask(
                     url = o.optString("url"),
@@ -119,7 +124,7 @@ object DownloadManager {
                 val stored = o.optLong("total")
                 val done = o.optLong("done")
                 val safe = o.optLong("safe")
-                val size = file.length()
+                val size = if (exists) file.length() else 0L
                 // 预分配过的文件可能比真实进度长，优先信持久化的连续水位
                 val known = when {
                     safe in 1..size -> safe
@@ -129,12 +134,18 @@ object DownloadManager {
                 t.safeBytes = known
                 t.totalBytes = if (stored > 0) stored else size
                 t.downloadedBytes = known
-                if (stored > 0 && known >= stored) {
-                    t.status = "done"
-                    t.localFile = file
-                    t.outputPath = file.absolutePath
-                } else {
-                    t.status = "paused"
+                when {
+                    // 文件被清理或从没写成：保留记录，标成失败，别让列表变空
+                    !exists -> {
+                        t.status = "error"
+                        t.errorMsg = "本地文件不存在，可重试"
+                    }
+                    stored > 0 && known >= stored -> {
+                        t.status = "done"
+                        t.localFile = file
+                        t.outputPath = file.absolutePath
+                    }
+                    else -> t.status = "paused"
                 }
                 tasks.add(t)
             }
@@ -219,82 +230,40 @@ object DownloadManager {
                 }
             }
 
-            // 每次开始都重新解析，B站签名地址会过期
-            val freshUrl = BiliApi.resolvePlayUrl(task.bvid, task.cid, task.qn, sessdata, task.epId)
-            task.currentUrl = freshUrl
-
-            val file = buildFile(context, task)
-            var start = if (file.exists()) file.length() else 0L
-
-            // 有更小的可信进度时以它为准，并截掉预分配留下的空洞
-            val known = task.downloadedBytes
-            if (file.exists() && known > 0 && known < start) {
-                runCatching { RandomAccessFile(file, "rw").use { it.setLength(known) } }
-                start = known
-            }
-
-            // 探测：是否支持 Range、总长度多少
-            var total = -1L
-            var rangeOk = false
-            val probe = openConn(freshUrl, task, start, -1L, sessdata)
-            try {
-                val code = probe.responseCode
-                when {
-                    code == 206 -> {
-                        rangeOk = true
-                        total = totalFromContentRange(probe.getHeaderField("Content-Range"))
-                    }
-                    code == 200 -> {
-                        if (start > 0) {
-                            file.delete()
-                            start = 0L
-                        }
-                        total = probe.contentLengthLong
-                        // 服务器忽略了 Range，只能单连接顺序下
-                        rangeOk = false
-                    }
-                    code == 416 -> {
-                        val t = totalFromContentRange(probe.getHeaderField("Content-Range"))
-                        if (t > 0 && start >= t) {
-                            // 本地文件已达或超过总长度，超出部分截掉后直接完成
-                            if (start > t) {
-                                runCatching { RandomAccessFile(file, "rw").use { it.setLength(t) } }
+            // 1080P/4K 只能走 DASH（视频流、音频流分开下再合并）；
+            // 当前账号/片源没有 DASH 时回退 MP4，并把这次降级如实写进备注
+            var qnForMp4 = task.qn
+            if (task.qn >= 80) {
+                // MP4 单文件能直接给到的档位优先走 MP4（不用合并、最稳）
+                val cap = runCatching {
+                    BiliApi.mp4QualityCap(task.bvid, task.cid, task.epId, sessdata)
+                }.getOrDefault(0)
+                if (task.qn > cap) {
+                    val dash = runCatching {
+                        BiliApi.resolveDash(task.bvid, task.cid, task.epId, sessdata, task.qn)
+                    }.getOrNull()
+                    if (dash != null && dash.qn > cap) {
+                        val merged = runDash(context, task, dash, sessdata, gen)
+                        if (merged) return
+                        if (task.generation != gen) return
+                        if (task.status == "paused" || task.status == "deleted") return
+                        ui {
+                            if (task.generation == gen) {
+                                // 回退到 MP4 是一条新通道，状态要回到下载中，进度重新计
+                                task.errorMsg = "合并失败，已回退 MP4"
+                                task.status = "downloading"
+                                task.totalBytes = 0L
+                                task.downloadedBytes = 0L
                             }
-                            ui { task.totalBytes = t; task.downloadedBytes = t }
-                            finishBili(context, task, file, t)
-                            return
                         }
-                        throw IOException("HTTP 416")
+                        runMp4(context, task, sessdata, gen, if (cap >= 16) cap else 16)
+                        return
                     }
-                    else -> throw IOException("HTTP $code ${probe.responseMessage}")
-                }
-            } finally {
-                task.conns.remove(probe)
-                runCatching { probe.disconnect() }
-            }
-
-            ui {
-                if (task.generation == gen) {
-                    task.totalBytes = if (total > 0) total else 0L
-                    task.downloadedBytes = start
+                    if (cap >= 16) qnForMp4 = minOf(task.qn, cap)
                 }
             }
 
-            val remaining = if (total > 0) total - start else -1L
-            if (rangeOk && remaining > MIN_SEGMENT) {
-                downloadSegments(freshUrl, task, file, start, total, gen, sessdata)
-            } else {
-                downloadSingle(freshUrl, task, file, start, gen, sessdata)
-            }
-
-            if (task.generation != gen) return
-            if (task.status == "paused" || task.status == "deleted") return
-
-            val size = file.length()
-            if (total > 0 && size != total) {
-                throw IOException("文件不完整 ${size}B / ${total}B")
-            }
-            finishBili(context, task, file, if (total > 0) total else size)
+            runMp4(context, task, sessdata, gen, qnForMp4)
         } catch (t: Throwable) {
             if (task.generation != gen) return
             if (task.status == "paused" || task.status == "deleted") return
@@ -306,6 +275,216 @@ object DownloadManager {
             }
             persist()
         }
+    }
+
+    /** DASH：分别下视频流与音频流，再从缓存合并成 MP4。返回 false 表示合并失败（可回退 MP4） */
+    private fun runDash(
+        context: Context,
+        task: DownloadTask,
+        dash: DashStreams,
+        sessdata: String?,
+        gen: Int
+    ): Boolean {
+        val tag = task.key.hashCode().toString(16)
+        val vFile = File(context.cacheDir, "dash_${tag}_v.m4s")
+        val aFile = File(context.cacheDir, "dash_${tag}_a.m4s")
+
+        val vSize = downloadOne(dash.videoUrl, task, vFile, gen, sessdata, 0L, 0L)
+        if (vSize < 0) return false
+
+        var aSize = 0L
+        if (dash.audioUrl.isNotEmpty()) {
+            aSize = downloadOne(dash.audioUrl, task, aFile, gen, sessdata, vSize, vSize)
+            if (aSize < 0) return false
+        }
+
+        ui {
+            if (task.generation == gen) {
+                task.status = "merging"
+                task.totalBytes = 100L
+                task.downloadedBytes = 100L
+            }
+        }
+        persist()
+
+        val out = buildFile(context, task, dash.qn)
+        if (out.exists()) out.delete()
+        val ok = DashMuxer.mux(vFile, if (aSize > 0) aFile else null, out)
+        if (!ok || !out.exists() || out.length() < 1024L) {
+            runCatching { out.delete() }
+            return false
+        }
+
+        runCatching { vFile.delete() }
+        runCatching { aFile.delete() }
+        finishBili(context, task, out, out.length())
+        return true
+    }
+
+    /**
+     * 单连接顺序下载一个流，支持断点续传。
+     * prefixBytes：前面已完成流的字节数；otherTotal：前面已完成流的总长度（用于合并进度）。
+     * 返回写入后的文件长度；返回 -1 表示被暂停或代次变化（不算失败）。
+     */
+    private fun downloadOne(
+        url: String,
+        task: DownloadTask,
+        file: File,
+        gen: Int,
+        sessdata: String?,
+        prefixBytes: Long,
+        otherTotal: Long
+    ): Long {
+        var start = if (file.exists()) file.length() else 0L
+        val probe = openConn(url, task, start, -1L, sessdata)
+        var total = -1L
+        try {
+            when (val code = probe.responseCode) {
+               206 -> {
+                   total = totalFromContentRange(probe.getHeaderField("Content-Range"))
+                   if (total <= 0) {
+                       val len = probe.contentLengthLong
+                       if (len > 0) total = start + len
+                   }
+               }
+               200 -> {
+                   if (start > 0) {
+                       file.delete()
+                       start = 0L
+                   }
+                   total = probe.contentLengthLong
+               }
+               416 -> {
+                   val t = totalFromContentRange(probe.getHeaderField("Content-Range"))
+                   if (t > 0 && start >= t) {
+                       if (start > t) runCatching { RandomAccessFile(file, "rw").use { it.setLength(t) } }
+                       return t
+                   }
+                   throw IOException("HTTP 416")
+               }
+               else -> throw IOException("HTTP $code ${probe.responseMessage}")
+            }
+
+            ui {
+                if (task.generation == gen) {
+                    task.totalBytes = (if (total > 0) total else 0L) + otherTotal
+                    task.downloadedBytes = prefixBytes + start
+                }
+            }
+
+            FileOutputStream(file, true).use { out ->
+                val buf = ByteArray(256 * 1024)
+                var written = start
+                var lastFlush = 0L
+                while (true) {
+                    if (task.generation != gen) return -1L
+                    if (task.status != "downloading" && task.status != "pending") return -1L
+                    val n = probe.inputStream.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    out.write(buf, 0, n)
+                    written += n
+                    ui { if (task.generation == gen) task.downloadedBytes = prefixBytes + written }
+                    if (written - lastFlush >= 4L * 1024 * 1024) {
+                        out.flush()
+                        lastFlush = written
+                    }
+                }
+                out.flush()
+            }
+
+            val size = file.length()
+            if (total > 0 && size < total) throw IOException("流不完整 ${size}B / ${total}B")
+            return size
+        } finally {
+            task.conns.remove(probe)
+            runCatching { probe.disconnect() }
+        }
+    }
+
+    private fun runMp4(
+        context: Context,
+        task: DownloadTask,
+        sessdata: String?,
+        gen: Int,
+        qn: Int
+    ) {
+        // 每次开始都重新解析，B站签名地址会过期
+        val freshUrl = BiliApi.resolvePlayUrl(task.bvid, task.cid, qn, sessdata, task.epId)
+        task.currentUrl = freshUrl
+
+        val file = buildFile(context, task, qn)
+        var start = if (file.exists()) file.length() else 0L
+
+        // 有更小的可信进度时以它为准，并截掉预分配留下的空洞
+        val known = task.downloadedBytes
+        if (file.exists() && known > 0 && known < start) {
+            runCatching { RandomAccessFile(file, "rw").use { it.setLength(known) } }
+            start = known
+        }
+
+        // 探测：是否支持 Range、总长度多少
+        var total = -1L
+        var rangeOk = false
+        val probe = openConn(freshUrl, task, start, -1L, sessdata)
+        try {
+            val code = probe.responseCode
+            when {
+                code == 206 -> {
+                    rangeOk = true
+                    total = totalFromContentRange(probe.getHeaderField("Content-Range"))
+                }
+                code == 200 -> {
+                    if (start > 0) {
+                        file.delete()
+                        start = 0L
+                    }
+                    total = probe.contentLengthLong
+                    // 服务器忽略了 Range，只能单连接顺序下
+                    rangeOk = false
+                }
+                code == 416 -> {
+                    val t = totalFromContentRange(probe.getHeaderField("Content-Range"))
+                    if (t > 0 && start >= t) {
+                        // 本地文件已达或超过总长度，超出部分截掉后直接完成
+                        if (start > t) {
+                            runCatching { RandomAccessFile(file, "rw").use { it.setLength(t) } }
+                        }
+                        ui { task.totalBytes = t; task.downloadedBytes = t }
+                        finishBili(context, task, file, t)
+                        return
+                    }
+                    throw IOException("HTTP 416")
+                }
+                else -> throw IOException("HTTP $code ${probe.responseMessage}")
+            }
+        } finally {
+            task.conns.remove(probe)
+            runCatching { probe.disconnect() }
+        }
+
+        ui {
+            if (task.generation == gen) {
+                task.totalBytes = if (total > 0) total else 0L
+                task.downloadedBytes = start
+            }
+        }
+
+        val remaining = if (total > 0) total - start else -1L
+        if (rangeOk && remaining > MIN_SEGMENT) {
+            downloadSegments(freshUrl, task, file, start, total, gen, sessdata)
+        } else {
+            downloadSingle(freshUrl, task, file, start, gen, sessdata)
+        }
+
+        if (task.generation != gen) return
+        if (task.status == "paused" || task.status == "deleted") return
+
+        val size = file.length()
+        if (total > 0 && size != total) {
+            throw IOException("文件不完整 ${size}B / ${total}B")
+        }
+        finishBili(context, task, file, if (total > 0) total else size)
     }
 
     /**
@@ -559,12 +738,12 @@ object DownloadManager {
         return value.substring(slash + 1).trim().toLongOrNull() ?: -1L
     }
 
-    private fun buildFile(context: Context, task: DownloadTask): File {
+    private fun buildFile(context: Context, task: DownloadTask, qn: Int): File {
         val dir = File(context.getExternalFilesDir(null), "Movies").apply { mkdirs() }
         val base = task.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(40)
         val suffix = when {
-            task.bvid.isNotEmpty() -> "_${task.bvid}_q${task.qn}"
-            task.epId > 0L -> "_ep${task.epId}_q${task.qn}"
+            task.bvid.isNotEmpty() -> "_${task.bvid}_q$qn"
+            task.epId > 0L -> "_ep${task.epId}_q$qn"
             else -> "_${task.url.hashCode()}"
         }
         val file = File(dir, "$base$suffix.mp4")
