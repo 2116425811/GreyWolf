@@ -48,7 +48,8 @@ import com.example.pachong.ui.components.MessageBox
 @Composable
 fun DownloadScreen(
     sessdata: String?,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onPlayLocal: (uri: String, title: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val tasks = DownloadManager.tasks
@@ -87,7 +88,12 @@ fun DownloadScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(tasks, key = { it.key }) { task ->
-                    TaskCard(task = task, sessdata = sessdata, context = context)
+                    TaskCard(
+                        task = task,
+                        sessdata = sessdata,
+                        context = context,
+                        onPlayLocal = onPlayLocal
+                    )
                 }
             }
         }
@@ -123,7 +129,12 @@ fun DownloadScreen(
 }
 
 @Composable
-private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
+private fun TaskCard(
+    task: DownloadTask,
+    sessdata: String?,
+    context: Context,
+    onPlayLocal: (String, String) -> Unit
+) {
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -185,7 +196,11 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { openVideo(context, task) }) { Text("打开文件") }
+                        TextButton(onClick = {
+                            val target = playTarget(context, task)
+                            if (target != null) onPlayLocal(target, task.title)
+                            else Toast.makeText(context, "文件已被移动或删除", Toast.LENGTH_SHORT).show()
+                        }) { Text("播放") }
                         TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
                     }
                 }
@@ -215,27 +230,13 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
     }
 }
 
-private fun openVideo(context: Context, task: DownloadTask) {
-    val uri = when {
-        task.outputUri.isNotEmpty() -> android.net.Uri.parse(task.outputUri)
-        task.localFile != null -> FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            task.localFile!!
-        )
-        else -> null
-    }
-    if (uri == null) {
-        Toast.makeText(context, "文件已被移动或删除", Toast.LENGTH_SHORT).show()
-        return
-    }
-    try {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "video/mp4")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(intent)
-    } catch (e: Exception) {
-        Toast.makeText(context, "没有找到播放器", Toast.LENGTH_SHORT).show()
-    }
+/** 已交付到相册/自定义目录用 Uri，私有目录用 FileProvider 的 Uri */
+private fun playTarget(context: Context, task: DownloadTask): String? = when {
+    task.outputUri.isNotEmpty() -> task.outputUri
+    task.localFile != null -> FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        task.localFile!!
+    ).toString()
+    else -> null
 }

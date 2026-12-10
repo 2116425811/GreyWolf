@@ -24,6 +24,7 @@ import com.example.pachong.data.SearchHistory
 import com.example.pachong.ui.screens.BiliListScreen
 import com.example.pachong.ui.screens.DouyinScreen
 import com.example.pachong.ui.screens.DownloadScreen
+import com.example.pachong.ui.screens.LocalPlayerScreen
 import com.example.pachong.ui.screens.LoginScreen
 import com.example.pachong.ui.screens.PlaySource
 import com.example.pachong.ui.screens.PlayerScreen
@@ -50,6 +51,8 @@ class MainActivity : ComponentActivity() {
                 // 路由栈：栈底是 home，栈顶是当前页面
                 val backStack = remember { mutableStateListOf("home") }
                 var playerSource by remember { mutableStateOf<PlaySource?>(null) }
+                var localUri by remember { mutableStateOf("") }
+                var localTitle by remember { mutableStateOf("") }
 
                 fun go(route: String) { backStack.add(route) }
                 fun goPlayer(source: PlaySource) { playerSource = source; backStack.add("player") }
@@ -75,6 +78,16 @@ class MainActivity : ComponentActivity() {
                     )
                     "download" -> DownloadScreen(
                         sessdata = sessdata,
+                        onBack = { back() },
+                        onPlayLocal = { uri, title ->
+                            localUri = uri
+                            localTitle = title
+                            go("local")
+                        }
+                    )
+                    "local" -> LocalPlayerScreen(
+                        uriString = localUri,
+                        title = localTitle,
                         onBack = { back() }
                     )
                     "player" -> playerSource?.let { s ->
