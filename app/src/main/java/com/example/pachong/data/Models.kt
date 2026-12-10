@@ -25,14 +25,17 @@ data class VideoPage(val page: Int, val cid: Long, val part: String)
 /** 番剧单集 */
 data class Episode(val epId: Long, val title: String, val bvid: String)
 
-/** DASH 流：番剧/高清晰度需要视频流与音频流分开下载再合并 */
+/** DASH 流：番剧/高清晰度需要视频流与音频流分开下载再合并；含多组备用地址 */
 data class DashStreams(
-    val videoUrl: String,
-    val audioUrl: String,
+    val videoUrls: List<String>,
+    val audioUrls: List<String>,
     val qn: Int,
     val width: Int,
     val height: Int
-)
+) {
+    val videoUrl: String get() = videoUrls.firstOrNull().orEmpty()
+    val audioUrl: String get() = audioUrls.firstOrNull().orEmpty()
+}
 
 /** 清晰度选项 */
 data class QualityOption(val qn: Int, val desc: String)
@@ -63,6 +66,8 @@ class DownloadTask(
     var downloadedBytes by mutableStateOf(0L)
     var status by mutableStateOf("pending")
     var errorMsg by mutableStateOf("")
+    /** 完成后的附加说明（例如合并失败已回退），不算错误 */
+    var note by mutableStateOf("")
     var outputPath by mutableStateOf("")
     var localFile by mutableStateOf<File?>(null)
 

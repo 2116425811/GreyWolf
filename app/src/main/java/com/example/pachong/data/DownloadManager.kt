@@ -250,7 +250,8 @@ object DownloadManager {
                         ui {
                             if (task.generation == gen) {
                                 // 回退到 MP4 是一条新通道，状态要回到下载中，进度重新计
-                                task.errorMsg = "合并失败，已回退 MP4"
+                                task.note = "合并失败，已回退 MP4"
+                                task.errorMsg = ""
                                 task.status = "downloading"
                                 task.totalBytes = 0L
                                 task.downloadedBytes = 0L
@@ -289,12 +290,12 @@ object DownloadManager {
         val vFile = File(context.cacheDir, "dash_${tag}_v.m4s")
         val aFile = File(context.cacheDir, "dash_${tag}_a.m4s")
 
-        val vSize = downloadOne(dash.videoUrl, task, vFile, gen, sessdata, 0L, 0L)
+        val vSize = downloadOne(dash.videoUrls, task, vFile, gen, sessdata, 0L, 0L)
         if (vSize < 0) return false
 
         var aSize = 0L
-        if (dash.audioUrl.isNotEmpty()) {
-            aSize = downloadOne(dash.audioUrl, task, aFile, gen, sessdata, vSize, vSize)
+        if (dash.audioUrls.isNotEmpty()) {
+            aSize = downloadOne(dash.audioUrls, task, aFile, gen, sessdata, vSize, vSize)
             if (aSize < 0) return false
         }
 
@@ -327,6 +328,32 @@ object DownloadManager {
      * 返回写入后的文件长度；返回 -1 表示被暂停或代次变化（不算失败）。
      */
     private fun downloadOne(
+        urls: List<String>,
+        task: DownloadTask,
+        file: File,
+        gen: Int,
+        sessdata: String?,
+        prefixBytes: Long,
+        otherTotal: Long
+    ): Long {
+        if (urls.isEmpty()) throw IOException("没有可用的流地址")
+        var last: Throwable? = null
+        for (u in urls) {
+            if (task.generation != gen) return -1L
+            if (task.status != "downloading" && task.status != "pending") return -1L
+            try {
+                return downloadOneUrl(u, task, file, gen, sessdata, prefixBytes, otherTotal)
+            } catch (t: Throwable) {
+                if (t !is IOException) throw t
+                if (task.generation != gen) return -1L
+                if (task.status != "downloading" && task.status != "pending") return -1L
+                last = t
+            }
+        }
+        throw last ?: IOException("所有流地址都连不上")
+    }
+
+    private fun downloadOneUrl(
         url: String,
         task: DownloadTask,
         file: File,
@@ -335,6 +362,7 @@ object DownloadManager {
         prefixBytes: Long,
         otherTotal: Long
     ): Long {
+        task.currentUrl = url
         var start = if (file.exists()) file.length() else 0L
         val probe = openConn(url, task, start, -1L, sessdata)
         var total = -1L
@@ -410,7 +438,35 @@ object DownloadManager {
         qn: Int
     ) {
         // 每次开始都重新解析，B站签名地址会过期
-        val freshUrl = BiliApi.resolvePlayUrl(task.bvid, task.cid, qn, sessdata, task.epId)
+        val urls = BiliApi.resolvePlayUrls(task.bvid, task.cid, qn, sessdata, task.epId)
+        if (urls.isEmpty()) throw IOException("没有可用的播放地址")
+        var last: Throwable? = null
+        for (u in urls) {
+            if (task.generation != gen) return
+            if (task.status == "paused" || task.status == "deleted") return
+            try {
+                runMp4Url(context, task, u, gen, qn, sessdata)
+                return
+            } catch (t: Throwable) {
+                if (t !is IOException) throw t
+                if (task.generation != gen) return
+                if (task.status == "paused" || task.status == "deleted") return
+                last = t
+                // 一条线路不通就换下一条，已经下好的字节保留
+                ui { if (task.generation == gen) task.errorMsg = "线路异常，正在换线：${t.message ?: "连接失败"}" }
+            }
+        }
+        throw last ?: IOException("所有线路都连不上")
+    }
+
+    private fun runMp4Url(
+        context: Context,
+        task: DownloadTask,
+        freshUrl: String,
+        gen: Int,
+        qn: Int,
+        sessdata: String?
+    ) {
         task.currentUrl = freshUrl
 
         val file = buildFile(context, task, qn)
@@ -759,6 +815,7 @@ object DownloadManager {
             task.localFile = file
             task.outputPath = file.absolutePath
             task.safeBytes = file.length()
+            task.errorMsg = ""
             task.status = "done"
         }
         persist()

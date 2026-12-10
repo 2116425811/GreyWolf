@@ -127,7 +127,7 @@ private fun TaskCard(task: DownloadTask, sessdata: String?, context: Context) {
                 "done" -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (task.errorMsg.isNotEmpty()) "已完成 · ${task.errorMsg}" else "已完成",
+                            if (task.note.isNotEmpty()) "已完成 · ${task.note}" else "已完成",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )

@@ -219,23 +219,25 @@ object BiliApi {
         }
         val video = best ?: return null
 
-        var audioUrl = ""
+        val audioUrls = mutableListOf<String>()
         val audios = dash.optJSONArray("audio")
         if (audios != null && audios.length() > 0) {
             var bestBw = -1L
+            var bestAudio: JSONObject? = null
             for (i in 0 until audios.length()) {
                 val a = audios.getJSONObject(i)
                 val bw = a.optLong("bandwidth", 0L)
                 if (bw > bestBw) {
                     bestBw = bw
-                    audioUrl = a.optString("baseUrl")
+                    bestAudio = a
                 }
             }
+            if (bestAudio != null) audioUrls.addAll(collectUrls(bestAudio))
         }
 
         return DashStreams(
-            videoUrl = video.optString("baseUrl"),
-            audioUrl = audioUrl,
+            videoUrls = orderByHost(collectUrls(video)),
+            audioUrls = orderByHost(audioUrls),
             qn = bestId,
             width = video.optInt("width", 0),
             height = video.optInt("height", 0)
@@ -258,22 +260,69 @@ object BiliApi {
         }
     }
 
-    fun resolvePlayUrl(bvid: String, cid: Long, qn: Int, sessdata: String?, epId: Long = 0L): String {
-        if (epId > 0L) {
+    fun resolvePlayUrl(bvid: String, cid: Long, qn: Int, sessdata: String?, epId: Long = 0L): String =
+        resolvePlayUrls(bvid, cid, qn, sessdata, epId).firstOrNull()
+            ?: throw Exception("没有可用的播放地址")
+
+    /**
+     * MP4 通道的全部候选地址：主地址 + backup_url。
+     * 官方 upos 节点排前面，PCDN（mcdn / edge. / 非标端口）排最后——这类节点常常连不上。
+     */
+    fun resolvePlayUrls(
+        bvid: String,
+        cid: Long,
+        qn: Int,
+        sessdata: String?,
+        epId: Long = 0L
+    ): List<String> {
+        val durl = if (epId > 0L) {
             // 播放用 fnval=1 (MP4)，保证音视频完整
-            val json = biliGet("https://api.bilibili.com/pgc/player/web/playurl?ep_id=$epId&qn=$qn&fnval=1", sessdata)
+            val json = biliGet(
+                "https://api.bilibili.com/pgc/player/web/playurl?ep_id=$epId&qn=$qn&fnval=1",
+                sessdata
+            )
             val pcode = json.optInt("code", -999)
             if (pcode != 0) throw Exception("code=$pcode: ${json.optString("message")}")
             val result = json.optJSONObject("result") ?: json.optJSONObject("data")
                 ?: throw Exception("无播放数据")
-            return result.getJSONArray("durl").getJSONObject(0).getString("url")
+            result.getJSONArray("durl").getJSONObject(0)
+        } else {
+            val json = biliGet(
+                "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=$qn&fnval=1&platform=html5&high_quality=1",
+                sessdata
+            )
+            json.getJSONObject("data").getJSONArray("durl").getJSONObject(0)
         }
-        // 普通视频用 MP4 格式
-        val json = biliGet(
-            "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=$qn&fnval=1&platform=html5&high_quality=1",
-            sessdata
-        )
-        return json.getJSONObject("data").getJSONArray("durl").getJSONObject(0).getString("url")
+        val urls = mutableListOf(durl.optString("url"))
+        val backups = durl.optJSONArray("backup_url") ?: durl.optJSONArray("backupUrl")
+        if (backups != null) {
+            for (i in 0 until backups.length()) urls.add(backups.optString(i, ""))
+        }
+        return orderByHost(urls)
+    }
+
+    /** 取一个流的 baseUrl 与全部备用地址 */
+    private fun collectUrls(stream: JSONObject): List<String> {
+        val urls = mutableListOf(stream.optString("baseUrl"))
+        val backups = stream.optJSONArray("backupUrl") ?: stream.optJSONArray("backup_url")
+        if (backups != null) {
+            for (i in 0 until backups.length()) urls.add(backups.optString(i, ""))
+        }
+        return urls
+    }
+
+    /** 官方 CDN 优先，PCDN 兜底，去掉空值与重复 */
+    private fun orderByHost(urls: List<String>): List<String> {
+        fun score(u: String): Int {
+            val host = u.substringAfter("://").substringBefore("/")
+            return when {
+                host.isEmpty() -> 9
+                host.contains("mcdn") || host.startsWith("edge.") || host.contains(":") -> 2
+                host.startsWith("upos-") -> 0
+                else -> 1
+            }
+        }
+        return urls.filter { it.isNotEmpty() }.distinct().sortedBy { score(it) }
     }
 
     fun getLoginQr(): Pair<String, String> {
