@@ -1,68 +1,81 @@
-# 灰狼 APP
+# 灰狼 GreyWolf
 
-仿 B站 + 抖音 的安卓原生应用，支持视频搜索、播放、下载。UI 采用简约实用风格（中性蓝灰配色、卡片式列表、高信息密度）。
+Kotlin + Jetpack Compose 写的安卓视频客户端，B站 与 抖音 两条独立链路：搜索、播放、下载、内置播放器。
+
+> 仅个人学习与自用。下载能力只针对你自己账号有权观看的内容，不提供任何绕过付费或版权保护的手段。
 
 ## 功能
 
-### B站
-- 热门视频列表
-- 扫码登录（保存 SESSDATA）
-- WBI 签名搜索（视频 / 番剧 / 电影）
-- 清晰度切换（登录后可达高清）
-- 视频下载（可选清晰度，断点续传，完成后自动保存到相册）
-- 下载管理页（进度显示、暂停 / 继续 / 删除 / 打开文件）
-- 番剧播放与选集
-- 竖屏沉浸全屏播放
+**B站**
 
-### 抖音
-- 粘贴分享文本，批量解析视频（自动识别 v.douyin.com 短链 / modal_id / /video/ / /note/ 链接；短链自动跟随重定向解析真实视频 ID，兼容分享口令中的版本号、标题、中文与乱码后缀）
-- 视频流列表浏览（封面、标题、作者）
-- 无水印视频播放与下载（网络接口失效时自动降级 WebView 取流，现状见「说明」）
-- 一键下载（复用下载管理，支持断点续传 / 暂停 / 删除）
-- 下载完成自动保存到系统相册
+- 热门列表、扫码登录（本地保存 SESSDATA）
+- WBI 签名搜索：视频 / 番剧 / 影视，带搜索历史
+- 多分P 选集、清晰度切换
+- 下载：1080P / 4K 走 DASH（视频流 + 音频流分别下，MediaMuxer 无损合并），其余走 MP4 单文件
+- 清晰度列表 = MP4 通道上限 ∪ DASH 实际存在的档位，列出来的都能真下到
+- 多线程分段（2MB × 6 连接）、连续水位断点续传、跨进程恢复
+- 播放地址多线路：主地址 + `backup_url`，官方 CDN 优先、PCDN 兜底，失败自动换线
+- 保存位置可选：相册 `Movies/GreyWolf` / 应用私有目录 / 自定义文件夹（SAF），交付后只留一份
 
-## 技术栈
+**抖音**
 
-- 语言：Kotlin
-- 最低 SDK：API 24（Android 7.0）
-- 目标 SDK：API 37
-- 视频播放：Media3 1.4.1
-- 图片加载：Coil 2.6.0（含 B站 / 抖音防盗链 Referer 加载器）
-- 网络：OkHttp 4.12.0（显式声明）+ 标准 HttpURLConnection
-- 扫码：ZXing 3.5.3
-- UI：Jetpack Compose + Material 3
+- 无水印视频解析与下载（保持原有实现，未做改动）
 
-## 构建
+**播放器**
 
-```bash
-# Debug APK
-./gradlew assembleDebug
+- 内置 ExoPlayer：手势调进度、左右分屏调亮度与音量、双击暂停、倍速、适应/铺满、横竖屏
+- 按文件记忆播放进度
 
-# Release APK（需要配置签名）
-./gradlew assembleRelease
-```
-
-## 项目结构
+## 结构
 
 ```
 app/src/main/java/com/example/pachong/
-├── MainActivity.kt          # 主入口（路由：B站 / 抖音 / 登录 / 搜索 / 下载 / 播放）
 ├── data/
-│   ├── Models.kt            # 数据模型（VideoItem / DouyinItem / DownloadTask 等）
-│   ├── BiliApi.kt           # B站 API（热门 / 播放 / 搜索 / 扫码登录 / WBI 签名）
-│   ├── DouyinApi.kt         # 抖音分享解析（短链跳转 / ID 提取 / RENDER_DATA 尽力解析）
-│   ├── DouyinWebResolver.kt # 抖音 WebView 取流（加载 www.douyin.com/video/{id} 抓取播放地址）
-│   ├── DownloadManager.kt   # 全局下载管理（断点续传 / 暂停 / 删除 / 相册保存）
-│   └── ImageLoaders.kt      # 防盗链图片加载器（B站 / 抖音）
-└── ui/
-    ├── theme/               # Compose 主题（统一精简配色）
-    ├── components/          # 公共组件（Loading / Message）
-    └── screens/             # 页面（BiliList / Login / Search / Player / Download / Douyin）
+│   ├── BiliApi.kt          接口层：风控(buvid3)、WBI 签名、清晰度、DASH、多线路
+│   ├── DownloadManager.kt  下载引擎：队列、分段、续传、持久化、交付
+│   ├── DashMuxer.kt        DASH 音视频无损封装
+│   ├── DownloadPrefs.kt    保存位置设置
+│   └── ...
+├── ui/screens/             列表、搜索、播放、下载管理、登录
+└── MainActivity.kt         路由
+selftest/                   不需要设备的自测（接口 / 引擎）
 ```
 
-## 说明
+## 构建
 
-- 抖音短链解析：`v.douyin.com` 短链通过逐跳跟随重定向（读取 Location）解析出真实视频 ID，兼容分享口令中的版本号、标题、中文与乱码后缀
-- 播放地址获取：`www.iesdouyin.com` 分享页已不再注入 RENDER_DATA（2026-09 实测），`www.douyin.com/aweme/v1/web/aweme/detail/` 等接口需 a_bogus/X-Bogus 签名（无签名直连 403，ttwid cookie 无法绕过）；现采用 **WebView 取流兜底**：解析 ID 后加载 `www.douyin.com/video/{id}`，注入 JS 轮询页面 `<video>` 播放地址与 .mp4 CDN 资源，由页面自带 JS 完成签名取流后回调返回播放地址（`data/DouyinWebResolver.kt`）。网络路径失败时 UI 自动降级到该方案
-- 下载文件先写入应用外部私有目录，完成后通过 MediaStore 复制到相册 `Movies/Bili`（无需存储权限）
-- 项目仅供学习研究使用
+需要 JDK17 与 Android SDK（compileSdk 37）。
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+Release 产物需自行 `zipalign` + `apksigner`，仓库不含任何签名文件。
+
+## 自测
+
+两套 JVM 自测，不依赖设备，也能在没有 Android Studio 的机器上跑：
+
+```bash
+# 接口层：真实请求 B站，验证搜索 / 清晰度 / DASH / 多线路（会消耗网络）
+bash selftest/api/run.sh
+
+# 下载引擎：本地起模拟 CDN，验证分段、续传、忽略 Range、DASH、换线
+bash selftest/engine/run.sh
+```
+
+依赖 `kotlinc`、JDK17、python3。引擎自测靠随机数据跑字节比对；DASH 的合并用替身替代 MediaMuxer，真机行为仍需装包验证。
+
+## 已知限制
+
+- 大会员 1080P / 4K 依赖登录态；番剧匿名只有 480P
+- 相册写入在 Android 9 及以下会被跳过，文件留在应用目录并加备注
+- 搜索无分页；抖音链路未重构
+- `DownloadManager` 仍是单文件大对象，计划拆成队列 / 单任务 / 交付 / 存储四块
+
+## 免责声明
+
+本项目与哔哩哔哩、抖音无任何关联。接口行为随时可能变化，因使用本工具产生的任何后果由使用者自行承担。请勿用于批量抓取、二次分发或任何商业用途。
+
+## 协议
+
+[MIT](LICENSE)

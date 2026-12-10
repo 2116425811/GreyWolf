@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# 下载引擎自测：本地模拟 CDN（支持 / 忽略 Range），验证分段、暂停续传、DASH 分流合并、线路切换
+# 依赖 kotlinc + JDK17 + python3，不需要 Android 设备
+set -e
+cd "$(dirname "$0")"
+OUT=build
+mkdir -p "$OUT" data
+[ -f data/media.bin ] || head -c 31457280 /dev/urandom > data/media.bin
+[ -f data/v.m4s ] || head -c 6291456 /dev/urandom > data/v.m4s
+[ -f data/a.m4s ] || head -c 3145728 /dev/urandom > data/a.m4s
+
+python3 server.py data 18090 range  > /dev/null 2>&1 &
+python3 server.py data 19001 ignore > /dev/null 2>&1 &
+sleep 1
+trap 'kill %1 %2 2>/dev/null || true' EXIT
+
+APP=../../app/src/main/java/com/example/pachong/data
+kotlinc src/*.kt "$APP/DownloadManager.kt" "$APP/Models.kt" "$APP/DownloadPrefs.kt" \
+  -include-runtime -d "$OUT/test.jar"
+
+run() { echo "=== $1 ==="; shift; java "$@" || true; }
+
+rm -rf build/rN build/rP build/rI build/rD build/rF
+mkdir -p build/rN build/rP build/rI build/rD build/rF
+
+run "MP4 正常分段" -Dtest.appdir=build/rN -Dtest.url=http://127.0.0.1:18090/media.bin \
+  -Dtest.src=data/media.bin -jar "$OUT/test.jar" normal
+run "MP4 暂停续传" -Dtest.appdir=build/rP -Dtest.url=http://127.0.0.1:18090/media.bin \
+  -Dtest.src=data/media.bin -jar "$OUT/test.jar" pause
+run "服务器忽略 Range" -Dtest.appdir=build/rI -Dtest.url=http://127.0.0.1:19001/media.bin \
+  -Dtest.src=data/media.bin -jar "$OUT/test.jar" normal
+run "DASH 视频+音频" -Dtest.appdir=build/rD -Dtest.dash=1 -Dtest.cap=64 \
+  -Dtest.vurl=http://127.0.0.1:18090/v.m4s -Dtest.aurl=http://127.0.0.1:18090/a.m4s \
+  -Dtest.vsrc=data/v.m4s -Dtest.asrc=data/a.m4s -Dtest.src=data/media.bin \
+  -jar "$OUT/test.jar" dash
+run "首线不通换线" -Dtest.appdir=build/rF -Dtest.url=http://127.0.0.1:18090/media.bin \
+  -Dtest.deadurl=http://127.0.0.1:1/x -Dtest.src=data/media.bin -jar "$OUT/test.jar" normal

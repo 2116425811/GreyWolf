@@ -21,3 +21,6 @@ _debug*.png
 
 *.bak
 build_check*.log
+# 自测产物
+selftest/**/build/
+selftest/engine/data/
