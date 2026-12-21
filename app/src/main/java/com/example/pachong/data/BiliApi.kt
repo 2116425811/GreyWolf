@@ -1,10 +1,5 @@
 package com.example.pachong.data
 
-import android.graphics.Bitmap
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -559,16 +554,6 @@ object BiliApi {
         val md5 = java.security.MessageDigest.getInstance("MD5")
         val hash = md5.digest((query + mixinKey).toByteArray()).joinToString("") { "%02x".format(it) }
         return "$query&w_rid=$hash"
-    }
-
-    fun makeQrBitmap(text: String): ImageBitmap {
-        val writer = QRCodeWriter()
-        val bitMatrix = writer.encode(text, BarcodeFormat.QR_CODE, 512, 512)
-        val bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.RGB_565)
-        for (x in 0 until 512) for (y in 0 until 512) {
-            bmp.setPixel(x, y, if (bitMatrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
-        }
-        return bmp.asImageBitmap()
     }
 
     fun formatCount(n: Long): String {

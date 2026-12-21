@@ -1,5 +1,7 @@
 package com.example.pachong.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,8 +28,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import com.example.pachong.data.BiliApi
+import com.example.pachong.data.QrCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -49,7 +53,7 @@ fun LoginScreen(
         scope.launch {
             val (key, url) = withContext(Dispatchers.IO) { BiliApi.getLoginQr() }
             qrcodeKey = key
-            qrBitmap = BiliApi.makeQrBitmap(url)
+            qrBitmap = qrImage(url)
             status = "请用手机 B 站 App 扫码"
             while (true) {
                 delay(2000)
@@ -95,4 +99,16 @@ fun LoginScreen(
             )
         }
     }
+}
+
+/** 把纯 JVM 生成的二维码矩阵画成 Android Bitmap */
+private fun qrImage(text: String, size: Int = 512): ImageBitmap {
+    val m = QrCode.matrix(text, size)
+    val px = IntArray(size * size)
+    for (x in 0 until size) for (y in 0 until size) {
+        px[y * size + x] = if (m[x][y]) Color.BLACK else Color.WHITE
+    }
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    bmp.setPixels(px, 0, size, 0, 0, size, size)
+    return bmp.asImageBitmap()
 }

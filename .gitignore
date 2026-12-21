@@ -24,3 +24,8 @@ build_check*.log
 # 自测产物
 selftest/**/build/
 selftest/engine/data/
+
+# desktop
+/desktop/build/
+/desktop/.gradle/
+/desktop/.kotlin/
