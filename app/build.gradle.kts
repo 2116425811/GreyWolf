@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.pachong"
         minSdk = 24
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -53,6 +53,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 自定义下载文件夹（SAF）
     implementation("androidx.documentfile:documentfile:1.0.1")
+    // WebView 文档起始脚本注入（抖音 detail 接口抓包钩子）
+    implementation("androidx.webkit:webkit:1.18.0")
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

@@ -1,21 +1,25 @@
 package com.example.pachong.data
 
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLDecoder
-import java.util.concurrent.TimeUnit
+import java.net.HttpURLConnection
+import java.net.URL
 
-/** 抖音 API 封装：分享文本批量解析无水印视频 */
+/**
+ * 抖音接口封装：
+ * - 从分享文本里提取 awemeId / 短链短码
+ * - 短链跟随重定向拿到 awemeId
+ * - 解析网页版 aweme detail 接口返回的 JSON（由 DouyinWebResolver 的 WebView 抓包拿到）
+ *
+ * 说明：旧版 iesdouyin 分享页（RENDER_DATA）与 iteminfo 接口均已失效，
+ * 现在唯一能匿名/登录拿到无水印地址的是桌面网页版 /video/{id} 页面内部的 aweme/detail 请求，
+ * 该请求带 a_bogus 签名，只能由 WebView 里的页面 JS 自己发出。
+ */
 object DouyinApi {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build()
-
-    private const val MOBILE_UA =
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
+    /** 网页版桌面 UA：移动 UA 的分享页会提示「请尝试在抖音内观看」，桌面页才下发完整数据 */
+    const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     /** 直接视频 ID：modal_id= / /video/ / /note/ 后跟数字 */
     private val awemeIdRegex = Regex("(?:modal_id=|/video/|/note/)(\\d+)")
@@ -34,70 +38,129 @@ object DouyinApi {
         return (direct + shorts).distinct()
     }
 
+    /** 详情解析结果：item 与 error 二选一 */
+    data class ParseResult(val item: DouyinItem? = null, val error: String = "")
+
     /**
-     * 解析单个视频 ID 为无水印条目：
-     * 1. 请求 iesdouyin 分享页，读取 RENDER_DATA
-     * 2. 提取标题/作者/封面/播放地址
-     * 3. 播放地址 /playwm/ -> /play/ 去水印
-     * 失败返回 null
+     * 解析网页版 aweme detail 返回的 JSON。
+     * - 正常：aweme_detail.video.play_addr / bit_rate → 无水印地址 + 清晰度列表
+     * - 不可见：aweme_detail 为 null，filter_detail.filter_reason 给出原因
      */
-    fun resolveAweme(awemeId: String): DouyinItem? = runCatching {
-        val shareUrl = "https://www.iesdouyin.com/share/video/$awemeId"
-        val request = Request.Builder()
-            .url(shareUrl)
-            .header("User-Agent", MOBILE_UA)
-            .header("Referer", "https://www.douyin.com/")
-            .build()
-        client.newCall(request).execute().use { resp ->
-            val html = resp.body?.string() ?: return@use null
-            val m = Regex("""id="RENDER_DATA"[^>]*>([^<]+)""").find(html) ?: return@use null
-            val data = URLDecoder.decode(m.groupValues[1], "UTF-8")
-            val root = JSONObject(data)
-            val keys = root.keys()
-            while (keys.hasNext()) {
-                val page = root.getJSONObject(keys.next())
-                val items = page.optJSONArray("item_list")
-                if (items != null && items.length() > 0) {
-                    val item = items.getJSONObject(0)
-                    val video = item.optJSONObject("video") ?: continue
-                    val playAddr = video.optJSONObject("play_addr") ?: continue
-                    val urls = playAddr.optJSONArray("url_list") ?: continue
-                    if (urls.length() == 0) continue
-                    var playUrl = urls.getString(0)
-                    if (playUrl.contains("/playwm/")) {
-                        playUrl = playUrl.replace("/playwm/", "/play/")
-                    }
-                    val cover = video.optJSONObject("cover")?.optJSONArray("url_list")?.getString(0) ?: ""
-                    return@use DouyinItem(
-                        awemeId = awemeId,
-                        title = item.optString("desc").ifEmpty { "抖音视频 #$awemeId" },
-                        coverUrl = cover,
-                        playUrl = playUrl,
-                        author = item.optJSONObject("author")?.optString("nickname") ?: ""
-                    )
-                }
+    fun parseAwemeDetail(awemeId: String, json: String): ParseResult {
+        val root = try {
+            JSONObject(json)
+        } catch (_: Throwable) {
+            return ParseResult(error = "接口返回不是合法 JSON")
+        }
+        val detail = root.optJSONObject("aweme_detail")
+        if (detail == null) {
+            val filter = root.optJSONObject("filter_detail")
+            val reason = filter?.optString("filter_reason").orEmpty()
+            val msg = filter?.optString("detail_msg").orEmpty()
+            val text = when (reason) {
+                "status_audit_not_pass" -> "该视频未通过审核或已下架，网页端无法观看"
+                "status_deleted" -> "该视频已删除"
+                "status_not_exist" -> "视频不存在"
+                "status_private" -> "该视频仅作者本人可见"
+                "status_friend_visible" -> "该视频仅好友可见"
+                "" -> ""
+                else -> "视频不可用（$reason）"
             }
-            null
+            return ParseResult(error = msg.ifEmpty { text }.ifEmpty { "视频不可用" })
         }
-    }.getOrNull()
-
-    /** 解析一整个分享文本，返回成功解析的条目列表（按文本中出现顺序） */
-    fun resolveShareText(text: String): List<DouyinItem> {
-        val tokens = extractAwemeIds(text)
-        if (tokens.isEmpty()) return emptyList()
-        return tokens.mapNotNull { token ->
-            if (token.startsWith("short:")) resolveShort(token.removePrefix("short:")) else resolveAweme(token)
+        val video = detail.optJSONObject("video")
+        val playAddr = video?.optJSONObject("play_addr")
+        val defaultUrl = firstUrl(playAddr?.optJSONArray("url_list"))
+        if (defaultUrl.isEmpty()) {
+            val images = detail.optJSONArray("images")
+            if (images != null && images.length() > 0) {
+                return ParseResult(error = "图文作品，暂不支持下载")
+            }
+            return ParseResult(error = "未取到播放地址")
         }
+        val author = detail.optJSONObject("author")?.optString("nickname").orEmpty()
+        val desc = detail.optString("desc").trim()
+        val cover = firstUrl(video?.optJSONObject("cover")?.optJSONArray("url_list"))
+        val qualities = buildQualities(video, defaultUrl)
+        // 默认选 H.264 里分辨率最高的一档；没有 H.264 时退回列表第一档
+        val preferred = qualities.firstOrNull { !it.label.contains("HEVC") } ?: qualities.first()
+        return ParseResult(
+            item = DouyinItem(
+                awemeId = awemeId,
+                title = desc.ifEmpty { "抖音视频 #$awemeId" },
+                coverUrl = cover,
+                playUrl = preferred.url,
+                author = author,
+                quality = preferred.label,
+                qualities = qualities
+            )
+        )
     }
 
-    /** v.douyin.com 短链：跟随重定向解析出真实视频 ID 后走无水印解析 */
-    private fun resolveShort(shortCode: String): DouyinItem? {
-        val awemeId = followRedirects(shortCode, maxHops = 5) ?: return null
-        return resolveAweme(awemeId)
+    /** 短链 → awemeId（逐跳读取 Location，不自动跳转） */
+    fun resolveShortId(shortCode: String): String? = followRedirects(shortCode, maxHops = 5)
+
+    // ==================== 内部实现 ====================
+
+    private fun firstUrl(arr: JSONArray?): String {
+        if (arr == null) return ""
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "")
+            if (s.isNotEmpty()) return s
+        }
+        return ""
+    }
+
+    /** 从 bit_rate 数组构建清晰度列表：按「分辨率 + 编码」去重保留最高码率，按分辨率从高到低排序 */
+    private fun buildQualities(video: JSONObject?, defaultUrl: String): List<DouyinQuality> {
+        val best = LinkedHashMap<String, Pair<Int, String>>() // label -> (bitrate, url)
+        val arr = video?.optJSONArray("bit_rate")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val pa = it.optJSONObject("play_addr") ?: continue
+                val url = firstUrl(pa.optJSONArray("url_list"))
+                if (url.isEmpty()) continue
+                val short = minOf(pa.optInt("width"), pa.optInt("height"))
+                val h265 = it.optInt("is_h265") == 1 || it.optInt("is_bytevc1") == 1
+                val res = if (short > 0) resolutionLabel(short) else it.optString("gear_name").ifEmpty { "未知" }
+                val label = "$res ${if (h265) "HEVC" else "H.264"}"
+                val br = it.optInt("bit_rate")
+                val cur = best[label]
+                if (cur == null || br > cur.first) best[label] = Pair(br, url)
+            }
+        }
+        if (best.isEmpty()) {
+            return listOf(DouyinQuality("原画", defaultUrl))
+        }
+        return best.keys
+            .map { DouyinQuality(it, best[it]!!.second) }
+            .sortedWith(
+                compareByDescending<DouyinQuality> { resScore(it.label) }
+                    .thenByDescending { best[it.label]!!.first }
+            )
+    }
+
+    private fun resolutionLabel(short: Int): String = when {
+        short >= 2160 -> "4K"
+        short >= 1440 -> "2K"
+        short >= 1080 -> "1080P"
+        short >= 720 -> "720P"
+        short >= 540 -> "540P"
+        short >= 480 -> "480P"
+        short >= 360 -> "360P"
+        else -> "${short}P"
+    }
+
+    /** 标签里的分辨率换算成分数，仅用于排序 */
+    private fun resScore(label: String): Int {
+        val head = label.substringBefore(" ").removeSuffix("P").removeSuffix("K")
+        val n = head.toIntOrNull() ?: return 0
+        return if (label.contains("K") && !label.contains("P")) n * 540 else n
     }
 
     /**
-     * 跟随短链重定向（禁用自动跳转、逐跳读取 Location）：
+     * 跟随短链重定向（不自动跳转、逐跳读取 Location）：
      * 1. Location 中直接含 /video/{id}、/note/{id}、modal_id={id} 时直接返回；
      * 2. Location 为嵌套短链或完整 URL 时继续下一跳（最多 maxHops 跳）；
      * 3. 最终 200 页面仍可解析出 ID 时兜底返回。
@@ -105,33 +168,48 @@ object DouyinApi {
     private fun followRedirects(shortCode: String, maxHops: Int): String? {
         var current = shortCode
         var hops = 0
-        val noRedirectClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
         while (hops < maxHops) {
             val target = if (current.startsWith("http")) current else "https://v.douyin.com/$current/"
-            val request = Request.Builder()
-                .url(target)
-                .header("User-Agent", MOBILE_UA)
-                .header("Referer", "https://www.douyin.com/")
-                .build()
-            val resp = try { noRedirectClient.newCall(request).execute() } catch (_: Exception) { return null }
-            val code = resp.code
-            val location = resp.header("Location")
-            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && location != null) {
-                resp.close()
-                val direct = awemeIdRegex.find(location)?.groupValues?.get(1)
-                if (direct != null) return direct
-                val nested = shortUrlRegex.find(location)?.groupValues?.get(1)
-                if (nested != null) { current = nested; hops++; continue }
-                val abs = Regex("""https?://\S+""").find(location)?.value
-                if (abs != null) { current = abs; hops++; continue }
+            val conn = try {
+                URL(target).openConnection() as HttpURLConnection
+            } catch (_: Exception) {
                 return null
             }
-            val body = if (code == 200) resp.body?.string() else null
-            resp.close()
-            if (body != null) {
-                awemeIdRegex.find(body)?.groupValues?.get(1)?.let { return it }
+            try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 10_000
+                conn.setRequestProperty("User-Agent", DESKTOP_UA)
+                conn.setRequestProperty("Referer", "https://www.douyin.com/")
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                if (code in 300..399 && !location.isNullOrEmpty()) {
+                    val direct = awemeIdRegex.find(location)?.groupValues?.get(1)
+                    if (direct != null) return direct
+                    val nested = shortUrlRegex.find(location)?.groupValues?.get(1)
+                    if (nested != null) {
+                        current = nested
+                        hops++
+                        continue
+                    }
+                    val abs = Regex("""https?://\S+""").find(location)?.value
+                    if (abs != null) {
+                        current = abs
+                        hops++
+                        continue
+                    }
+                    return null
+                }
+                if (code == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    awemeIdRegex.find(body)?.groupValues?.get(1)?.let { return it }
+                }
+                return null
+            } catch (_: Exception) {
+                return null
+            } finally {
+                conn.disconnect()
             }
-            return null
         }
         return null
     }

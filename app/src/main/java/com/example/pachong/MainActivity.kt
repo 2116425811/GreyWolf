@@ -18,10 +18,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.padding
+import com.example.pachong.data.DouyinItem
+import com.example.pachong.data.DouyinSession
 import com.example.pachong.data.DownloadManager
 import com.example.pachong.data.DownloadPrefs
 import com.example.pachong.data.SearchHistory
 import com.example.pachong.ui.screens.BiliListScreen
+import com.example.pachong.ui.screens.DouyinLoginScreen
 import com.example.pachong.ui.screens.DouyinScreen
 import com.example.pachong.ui.screens.DownloadScreen
 import com.example.pachong.ui.screens.LocalPlayerScreen
@@ -53,6 +56,10 @@ class MainActivity : ComponentActivity() {
                 var playerSource by remember { mutableStateOf<PlaySource?>(null) }
                 var localUri by remember { mutableStateOf("") }
                 var localTitle by remember { mutableStateOf("") }
+                // 提到路由层：切到登录页再返回时，分类 Tab 与抖音解析结果不丢
+                var homeTab by remember { mutableStateOf(0) }
+                val douyinItems = remember { mutableStateListOf<DouyinItem>() }
+                var douyinLoggedIn by remember { mutableStateOf(DouyinSession.isLoggedIn()) }
 
                 fun go(route: String) { backStack.add(route) }
                 fun goPlayer(source: PlaySource) { playerSource = source; backStack.add("player") }
@@ -93,8 +100,15 @@ class MainActivity : ComponentActivity() {
                     "player" -> playerSource?.let { s ->
                         PlayerScreen(source = s, onBack = { back() })
                     }
+                    "douyinlogin" -> DouyinLoginScreen(
+                        onBack = { back() },
+                        onLoggedIn = {
+                            douyinLoggedIn = true
+                            Toast.makeText(this@MainActivity, "抖音登录成功", Toast.LENGTH_SHORT).show()
+                            back()
+                        }
+                    )
                     else -> {
-                        var homeTab by remember { mutableStateOf(0) }
                         Scaffold(
                             bottomBar = {
                                 NavigationBar {
@@ -122,6 +136,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             } else {
                                 DouyinScreen(
+                                    loggedIn = douyinLoggedIn,
+                                    onLoginClick = { go("douyinlogin") },
+                                    items = douyinItems,
                                     onPlay = { goPlayer(PlaySource.Douyin(it)) },
                                     modifier = Modifier.padding(padding)
                                 )

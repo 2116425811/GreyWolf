@@ -84,8 +84,9 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
     var currentPageIndex by remember { mutableStateOf(0) }
     var currentEpIndex by remember { mutableStateOf(0) }
     var currentEpId by remember { mutableStateOf(video?.epId ?: 0L) }
+    var douyinQualityIndex by remember { mutableStateOf(0) }
 
-    fun startDownload(qn: Int? = null) {
+    fun startDownload(qn: Int? = null, douyinUrl: String? = null) {
         if (isBili) {
             val target = qn ?: selectedQn
             // 地址解析放到下载引擎内部：恢复下载时需要用最新签名地址重新解析
@@ -101,7 +102,7 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
             Toast.makeText(context, "已开始下载，去下载页查看", Toast.LENGTH_SHORT).show()
         } else {
             douyinItem?.let {
-                DownloadManager.start(context, it.playUrl, it.title, null)
+                DownloadManager.start(context, douyinUrl ?: it.playUrl, it.title, null)
                 Toast.makeText(context, "已开始下载，去下载页查看", Toast.LENGTH_SHORT).show()
             }
         }
@@ -124,7 +125,10 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                 cid = c
                 selectedQn = qList.firstOrNull { it.qn == selectedQn }?.qn ?: qList.firstOrNull()?.qn ?: 32
             } else {
-                playUrl = douyinItem?.playUrl
+                // 抖音：默认档位 = 解析时选定的 H.264 最高分辨率，其余档位可在清晰度菜单切换
+                val qs = douyinItem?.qualities.orEmpty()
+                douyinQualityIndex = qs.indexOfFirst { it.url == douyinItem?.playUrl }.coerceAtLeast(0)
+                playUrl = qs.getOrNull(douyinQualityIndex)?.url ?: douyinItem?.playUrl
             }
             errorMsg = ""
         } catch (e: Exception) {
@@ -190,6 +194,8 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
 
     var showControls by remember { mutableStateOf(true) }
     val currentQnDesc = qualities.firstOrNull { it.qn == selectedQn }?.desc ?: "${selectedQn}P"
+    val currentDouyinQuality = douyinItem?.qualities?.getOrNull(douyinQualityIndex)?.label
+        ?: douyinItem?.quality.orEmpty()
     val title = if (isBili) video?.title ?: "" else douyinItem?.title ?: ""
 
     Box(
@@ -216,6 +222,10 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                         setShowPreviousButton(false)
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
+                },
+                update = { view ->
+                    // 抖音切换清晰度时 playUrl 直接变化，复用同一个 PlayerView 换绑新实例
+                    if (view.player !== exoPlayer) view.player = exoPlayer
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -292,6 +302,23 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                         }
                     }
                 }
+                if (!isBili && douyinItem != null && douyinItem.qualities.isNotEmpty()) {
+                    TextButton(onClick = { showQualityMenu = true }) {
+                        Text(currentDouyinQuality, color = Color.White, fontSize = 13.sp)
+                    }
+                    DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
+                        douyinItem.qualities.forEachIndexed { idx, q ->
+                            DropdownMenuItem(
+                                text = { Text(q.label) },
+                                onClick = {
+                                    douyinQualityIndex = idx
+                                    playUrl = q.url
+                                    showQualityMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
                 if (downloading) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp).padding(end = 8.dp),
@@ -308,10 +335,20 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                                 )
                             }
                         } else {
-                            DropdownMenuItem(
-                                text = { Text("无水印下载") },
-                                onClick = { showDlMenu = false; startDownload() }
-                            )
+                            val qs = douyinItem?.qualities.orEmpty()
+                            if (qs.isNotEmpty()) {
+                                qs.forEach { q ->
+                                    DropdownMenuItem(
+                                        text = { Text("${q.label} 无水印下载") },
+                                        onClick = { showDlMenu = false; startDownload(douyinUrl = q.url) }
+                                    )
+                                }
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text("无水印下载") },
+                                    onClick = { showDlMenu = false; startDownload() }
+                                )
+                            }
                         }
                     }
                 }

@@ -19,7 +19,10 @@ Kotlin + Jetpack Compose 写的安卓视频客户端，B站 与 抖音 两条独
 
 **抖音**
 
-- 无水印视频解析与下载（保持原有实现，未做改动）
+- 分享链接 / 视频 ID 解析：用隐藏 WebView 以桌面 UA 打开网页版视频页，钩子截获页面自身带签名的 `aweme/detail` 请求，取 `play_addr` 无水印地址（匿名可用，登录后更稳）
+- 可选「抖音登录」：App 内网页版验证码 / 密码 / 扫码登录，Cookie 持久保存，解析与下载共用
+- 清晰度分档：4K / 2K / 1080P / 720P / 540P，按 H.264 / HEVC 区分，默认 1080P H.264，可在播放页切换、按档下载
+- 播放 / 下载自动带 `Referer: https://www.douyin.com/`；已下架、未过审、图文作品会给出具体失败原因
 
 **播放器**
 
@@ -31,14 +34,17 @@ Kotlin + Jetpack Compose 写的安卓视频客户端，B站 与 抖音 两条独
 ```
 app/src/main/java/com/example/pachong/
 ├── data/
-│   ├── BiliApi.kt          接口层：风控(buvid3)、WBI 签名、清晰度、DASH、多线路
-│   ├── DownloadManager.kt  下载引擎：队列、分段、续传、持久化、交付
-│   ├── DashMuxer.kt        DASH 音视频无损封装
-│   ├── DownloadPrefs.kt    保存位置设置
+│   ├── BiliApi.kt           接口层：风控(buvid3)、WBI 签名、清晰度、DASH、多线路
+│   ├── DouyinApi.kt         抖音：短链跳转、detail JSON 解析、清晰度分档
+│   ├── DouyinWebResolver.kt 抖音：隐藏 WebView 桌面页 + fetch/XHR 钩子抓包
+│   ├── DouyinSession.kt     抖音：登录态（WebView Cookie）
+│   ├── DownloadManager.kt   下载引擎：队列、分段、续传、持久化、交付
+│   ├── DashMuxer.kt         DASH 音视频无损封装
+│   ├── DownloadPrefs.kt     保存位置设置
 │   └── ...
-├── ui/screens/             列表、搜索、播放、下载管理、登录
-└── MainActivity.kt         路由
-selftest/                   不需要设备的自测（接口 / 引擎）
+├── ui/screens/              列表、搜索、播放、下载管理、登录
+└── MainActivity.kt          路由
+selftest/                    不需要设备的自测（接口 / 引擎 / 抖音解析）
 ```
 
 ## 构建
@@ -53,7 +59,7 @@ Release 产物需自行 `zipalign` + `apksigner`，仓库不含任何签名文�
 
 ## 自测
 
-两套 JVM 自测，不依赖设备，也能在没有 Android Studio 的机器上跑：
+三套 JVM 自测，不依赖设备，也能在没有 Android Studio 的机器上跑：
 
 ```bash
 # 接口层：真实请求 B站，验证搜索 / 清晰度 / DASH / 多线路（会消耗网络）
@@ -61,15 +67,19 @@ bash selftest/api/run.sh
 
 # 下载引擎：本地起模拟 CDN，验证分段、续传、忽略 Range、DASH、换线
 bash selftest/engine/run.sh
+
+# 抖音解析：离线 fixture（真实抓取的 aweme detail JSON），验证字段解析、清晰度分档、失败原因
+bash selftest/douyin/run.sh
 ```
 
-依赖 `kotlinc`、JDK17、python3。引擎自测靠随机数据跑字节比对；DASH 的合并用替身替代 MediaMuxer，真机行为仍需装包验证。
+依赖 `kotlinc`、JDK17、python3。引擎自测靠随机数据跑字节比对；DASH 的合并用替身替代 MediaMuxer，真机行为仍需装包验证。抖音自测只覆盖解析层，WebView 抓包与真机播放仍需装包验证。
 
 ## 已知限制
 
 - 大会员 1080P / 4K 依赖登录态；番剧匿名只有 480P
 - 相册写入在 Android 9 及以下会被跳过，文件留在应用目录并加备注
-- 搜索无分页；抖音链路未重构
+- 搜索无分页
+- 抖音解析依赖 WebView 加载网页版：单条通常需要几秒；4K / 2K 档多为 HEVC，能否硬解取决于设备；图文作品暂不支持
 - `DownloadManager` 仍是单文件大对象，计划拆成队列 / 单任务 / 交付 / 存储四块
 
 ## 免责声明

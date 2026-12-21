@@ -40,13 +40,20 @@ data class DashStreams(
 /** 清晰度选项 */
 data class QualityOption(val qn: Int, val desc: String)
 
+/** 抖音清晰度档位（play_addr 地址自带签名，可直接下载/播放） */
+data class DouyinQuality(val label: String, val url: String)
+
 /** 抖音无水印视频条目 */
 data class DouyinItem(
     val awemeId: String,
     val title: String,
     val coverUrl: String = "",
     val playUrl: String,
-    val author: String = ""
+    val author: String = "",
+    /** 默认清晰度标签，如「1080P H.264」 */
+    val quality: String = "",
+    /** 全部清晰度，按分辨率从高到低 */
+    val qualities: List<DouyinQuality> = emptyList()
 )
 
 /** 下载任务（含 Compose 可观察状态） */

@@ -28,9 +28,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,15 +40,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.pachong.data.DouyinApi
 import com.example.pachong.data.DouyinItem
 import com.example.pachong.data.DouyinWebResolver
 import com.example.pachong.data.DownloadManager
 import com.example.pachong.data.ImageLoaders
 import com.example.pachong.ui.components.MessageBox
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * 抖音模块：分享链接批量解析无水印视频 → 视频列表 → 点击播放 / 下载
@@ -57,13 +53,14 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DouyinScreen(
+    loggedIn: Boolean = false,
+    onLoginClick: () -> Unit = {},
+    items: MutableList<DouyinItem> = remember { mutableStateListOf() },
     onPlay: (DouyinItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var shareText by remember { mutableStateOf("") }
-    var items by remember { mutableStateOf<List<DouyinItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -73,27 +70,27 @@ fun DouyinScreen(
             return
         }
         loading = true
-        message = null
-        scope.launch {
-            val parsed = withContext(Dispatchers.IO) { DouyinApi.resolveShareText(shareText) }
-            if (parsed.isNotEmpty()) {
-                loading = false
-                items = parsed + items
-                message = "成功解析 ${parsed.size} 条无水印视频"
-                shareText = ""
-                return@launch
-            }
-            // 网络接口取流失败（iesdouyin RENDER_DATA 已失效 / detail 接口需签名），自动降级 WebView 取流
-            message = "网络接口未取到播放地址，正在用网页模式解析..."
-            DouyinWebResolver.resolve(context, shareText) { result ->
-                loading = false
-                if (result.isEmpty()) {
-                    message = "未解析到视频，请确认分享内容格式（如 https://v.douyin.com/xxxx 或视频ID）"
+        message = "正在通过网页模式解析，请稍候…"
+        // v1.7：统一走 WebView 桌面视频页，钩子截获 aweme detail 接口（带签名），
+        // 可拿到无水印地址与 4K / 2K / 1080P / 720P / 540P 等清晰度
+        DouyinWebResolver.resolve(context, shareText) { result ->
+            loading = false
+            if (result.items.isEmpty()) {
+                message = if (result.errors.isNotEmpty()) {
+                    result.errors.joinToString("\n")
                 } else {
-                    items = result + items
-                    message = "成功解析 ${result.size} 条视频（网页模式）"
-                    shareText = ""
+                    "未解析到视频，请确认分享内容格式（如 https://v.douyin.com/xxxx 或视频ID）"
                 }
+            } else {
+                // 同一视频重复解析时不重复入列（列表 key 是 awemeId + playUrl）
+                val fresh = result.items.filter { new -> items.none { it.awemeId == new.awemeId } }
+                items.addAll(0, fresh)
+                message = if (result.errors.isEmpty()) {
+                    "成功解析 ${fresh.size} 条无水印视频"
+                } else {
+                    "成功解析 ${fresh.size} 条，${result.errors.size} 条失败：${result.errors.joinToString("；")}"
+                }
+                shareText = ""
             }
         }
     }
@@ -101,7 +98,14 @@ fun DouyinScreen(
     Scaffold(
         modifier = modifier,
         topBar = {
-            TopAppBar(title = { Text("抖音视频") })
+            TopAppBar(
+                title = { Text("抖音视频") },
+                actions = {
+                    TextButton(onClick = onLoginClick) {
+                        Text(if (loggedIn) "已登录" else "抖音登录")
+                    }
+                }
+            )
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
@@ -202,10 +206,14 @@ private fun DouyinCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (item.author.isNotEmpty()) {
+                val meta = listOfNotNull(
+                    item.author.takeIf { it.isNotEmpty() }?.let { "@$it" },
+                    item.quality.takeIf { it.isNotEmpty() }
+                ).joinToString(" · ")
+                if (meta.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "@${item.author}",
+                        meta,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
