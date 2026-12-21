@@ -23,21 +23,8 @@ kotlin {
     jvmToolchain(17)
 }
 
-sourceSets {
-    main {
-        kotlin {
-            // 与 Android 端共用纯 JVM 的数据层（Models / BiliApi / DouyinApi / QrCode）
-            srcDir("../app/src/main/java")
-            include(
-                "com/example/pachong/data/Models.kt",
-                "com/example/pachong/data/BiliApi.kt",
-                "com/example/pachong/data/DouyinApi.kt",
-                "com/example/pachong/data/QrCode.kt",
-                "com/example/pachong/desktop/**"
-            )
-        }
-    }
-}
+// 桌面端为独立工程：数据层（Models / BiliApi / DouyinApi / QrCode）已内置在
+// src/main/kotlin/com/example/pachong/data 下，不依赖 Android 的 app/ 目录。
 
 compose.desktop {
     application {
@@ -46,7 +33,8 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             packageName = "GreyWolf"
             packageVersion = "1.0.0"
-            description = "灰狼 GreyWolf — B站 / 抖音视频解析与下载（桌面版）"
+            // 注意：description 保持 ASCII。中文 Windows + JDK17 下 jpackage 以系统编码读取参数文件，含中文会报 "Input length = 1"
+            description = "GreyWolf - Bilibili / Douyin video parser and downloader (Desktop)"
             vendor = "GreyWolf"
             windows {
                 menuGroup = "GreyWolf"

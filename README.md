@@ -29,6 +29,45 @@ Kotlin + Jetpack Compose 写的安卓视频客户端，B站 与 抖音 两条独
 - 内置 ExoPlayer：手势调进度、左右分屏调亮度与音量、双击暂停、倍速、适应/铺满、横竖屏
 - 按文件记忆播放进度
 
+## 桌面版（Windows）
+
+`desktop/` 是一个独立的 Compose Desktop 工程，不依赖 `app/`：数据层（`Models` / `BiliApi` / `DouyinApi` / `QrCode`）已内置在 `desktop/src/main/kotlin/com/example/pachong/data/`。
+
+- B站：热门、搜索、视频详情（清晰度 / 多分P 选集），设置内扫码登录（保存 SESSDATA）
+- 抖音：无水印解析（需先「抖音登录」）；用本机 Edge / Chrome 的独立配置目录经 CDP 打开网页版，截获页面自身发出的 detail 请求
+- 下载：较低清晰度直接下 MP4；1080P 及以上走 DASH，音频视频分别下载后用 ffmpeg 无损合并；下载页显示进度 / 速度，可取消、删除、打开文件或所在文件夹
+- 设置：下载目录、主题（跟随系统 / 浅色 / 深色）、运行环境检测
+
+**运行依赖**
+
+- Windows 10/11 x64
+- 抖音解析：本机需安装 Microsoft Edge 或 Google Chrome（也可用环境变量 `GREYWOLF_BROWSER` 指定浏览器路径）
+- 1080P 及以上的 DASH 合并：需要 `ffmpeg`（在 PATH 中，或用 `FFMPEG_PATH` 指定）
+
+**构建**
+
+需要 JDK 17（自带 `jpackage`）：
+
+```powershell
+cd desktop
+$env:JAVA_HOME = "C:\path\to\jdk-17"
+.\gradlew.bat createDistributable
+```
+
+产物在 `desktop\build\compose\binaries\main\app\GreyWolf\GreyWolf.exe`；`.
+\gradlew.bat packageMsi` 可生成 MSI 安装包（WiX 由 Compose 插件自动下载）。
+
+**命令行调试**
+
+```powershell
+.\gradlew.bat run --args="--version"
+.\gradlew.bat run --args="--dytest <分享链接或视频ID>"
+.\gradlew.bat run --args="--dlbili BV1xx 80"
+.\gradlew.bat run --args="--mergetest video.m4s audio.m4s out.mp4"
+```
+
+配置、浏览器独立配置目录与缓存位于 `%USERPROFILE%\.greywolf\`，默认下载目录 `%USERPROFILE%\Downloads\GreyWolf`。
+
 ## 结构
 
 ```
@@ -44,6 +83,7 @@ app/src/main/java/com/example/pachong/
 │   └── ...
 ├── ui/screens/              列表、搜索、播放、下载管理、登录
 └── MainActivity.kt          路由
+desktop/                     Windows 桌面端（独立 Compose Desktop 工程，见上）
 selftest/                    不需要设备的自测（接口 / 引擎 / 抖音解析）
 ```
 
