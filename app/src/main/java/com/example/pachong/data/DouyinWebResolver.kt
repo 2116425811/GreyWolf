@@ -175,7 +175,7 @@ object DouyinWebResolver {
                     if (finished.get()) return
                     tries++
                     if (tries > MAX_POLLS) {
-                        deliver(null, "解析超时，请检查网络后重试")
+                        deliver(null, "解析超时：请确认抖音登录态有效，并检查网络后重试")
                         return
                     }
                     try {
@@ -211,7 +211,7 @@ object DouyinWebResolver {
 
         webView.loadUrl("https://www.douyin.com/video/$awemeId")
 
-        val timeout = Runnable { deliver(null, "解析超时，请检查网络后重试") }
+        val timeout = Runnable { deliver(null, "解析超时：请确认抖音登录态有效，并检查网络后重试") }
         timeoutRunnable = timeout
         mainHandler.postDelayed(timeout, PAGE_TIMEOUT_MS)
     }

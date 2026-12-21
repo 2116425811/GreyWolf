@@ -69,6 +69,11 @@ fun DouyinScreen(
             message = "请先粘贴抖音分享内容"
             return
         }
+        if (!loggedIn) {
+            // 实测匿名访问时网页版会被风控拦下、detail 数据一直不返回，必须先有登录 Cookie
+            message = "抖音解析需要登录：请先点右上角「抖音登录」登录后再试"
+            return
+        }
         loading = true
         message = "正在通过网页模式解析，请稍候…"
         // v1.7：统一走 WebView 桌面视频页，钩子截获 aweme detail 接口（带签名），
