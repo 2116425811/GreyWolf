@@ -73,7 +73,10 @@ fun DouyinScreen(state: AppState) {
     LaunchedEffect(Unit) {
         if (loggedIn == null && !browserMissing) {
             loggedIn = withContext(Dispatchers.IO) {
-                runCatching { DouyinDesktop.checkLogin() }.getOrDefault(false)
+                runCatching { DouyinDesktop.checkLogin() }.getOrElse { e ->
+                    loginStatus = "检测登录态失败：${e.message ?: e.javaClass.simpleName}"
+                    false
+                }
             }
         }
     }
@@ -143,7 +146,7 @@ fun DouyinScreen(state: AppState) {
                             loggingIn -> loginStatus.ifEmpty { "正在打开浏览器窗口…" }
                             loggedIn == null -> "正在检测抖音登录态…"
                             loggedIn == true -> "抖音已登录"
-                            else -> "抖音未登录"
+                            else -> loginStatus.ifEmpty { "抖音未登录" }
                         }
                         Text(statusText, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         if (!browserMissing) {

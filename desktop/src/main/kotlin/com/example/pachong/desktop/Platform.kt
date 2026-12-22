@@ -22,6 +22,7 @@ object AppPaths {
     val cacheDir: File = File(home, "cache").apply { mkdirs() }
     val imageCacheDir: File = File(cacheDir, "img").apply { mkdirs() }
     val browserLog: File = File(home, "browser.log")
+    val browserPid: File = File(home, "browser.pid")
     val defaultDownloadDir: File = File(System.getProperty("user.home"), "Downloads${File.separator}GreyWolf")
 }
 

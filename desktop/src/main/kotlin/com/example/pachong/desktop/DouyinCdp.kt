@@ -157,12 +157,79 @@ class BrowserSession(val cdp: CdpClient, val process: Process?, val headless: Bo
         true
     }.getOrDefault(false)
 
+    /** 浏览器主进程 PID（启动后由 SystemInfo.getProcessInfo 获取；ProcessBuilder 拿到的进程句柄不一定就是浏览器主进程） */
+    var browserPid: Long? = null
+
+    /** 启动后记录浏览器主进程 PID，并写入 browser.pid 供下次启动时清理残留 */
+    fun learnPid() {
+        val r = try {
+            cdp.call("SystemInfo.getProcessInfo", null, null, 5)
+        } catch (t: Throwable) {
+            logBrowser("learnPid failed: ${t.message}")
+            return
+        }
+        val arr = r.optJSONArray("processInfo")
+        if (arr == null) {
+            logBrowser("learnPid: no processInfo in result")
+            return
+        }
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("type") == "browser") {
+                val id = o.optLong("id", -1)
+                if (id > 0) {
+                    browserPid = id
+                    val wrote = runCatching { AppPaths.browserPid.writeText(id.toString()) }
+                    logBrowser("browser pid=$id pidFile=${if (wrote.isSuccess) "ok" else "ERR " + wrote.exceptionOrNull()?.message}")
+                }
+                break
+            }
+        }
+    }
+
     fun close() {
         runCatching { cdp.call("Browser.close", null, null, 3) }
         runCatching { cdp.close() }
-        runCatching {
-            process?.let { p -> if (!p.waitFor(2, TimeUnit.SECONDS)) p.destroy() }
+        val p = process
+        runCatching { p?.let { if (!it.waitFor(1200, TimeUnit.MILLISECONDS)) it.destroy() } }
+        val pid = browserPid ?: readBrowserPid()
+        if (pid != null && pid > 0 && pid != ProcessHandle.current().pid()) {
+            killPidAndWait(pid, 1200)
+            runCatching { AppPaths.browserPid.delete() }
+        } else if (p != null) {
+            killPidAndWait(p.pid(), 1200)
         }
+    }
+}
+
+/** 结束指定 PID 及其子进程：先温和，超时后强制。返回是否已退出 */
+private fun killPidAndWait(pid: Long, waitMs: Long): Boolean {
+    val h = runCatching { ProcessHandle.of(pid).orElse(null) }.getOrNull() ?: return true
+    if (!h.isAlive) return true
+    runCatching { h.descendants().forEach { runCatching { it.destroy() } } }
+    runCatching { h.destroy() }
+    val deadline = System.currentTimeMillis() + waitMs
+    while (System.currentTimeMillis() < deadline) {
+        if (!h.isAlive) return true
+        Thread.sleep(100)
+    }
+    runCatching { h.descendants().forEach { runCatching { it.destroyForcibly() } } }
+    runCatching { h.destroyForcibly() }
+    val deadline2 = System.currentTimeMillis() + 1500
+    while (System.currentTimeMillis() < deadline2) {
+        if (!h.isAlive) return true
+        Thread.sleep(100)
+    }
+    return !h.isAlive
+}
+
+private fun readBrowserPid(): Long? =
+    runCatching { AppPaths.browserPid.readText().trim().toLong() }.getOrNull()
+
+private fun logBrowser(msg: String) {
+    runCatching {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        AppPaths.browserLog.appendText("[greywolf $t] $msg\n")
     }
 }
 
@@ -203,7 +270,7 @@ object DouyinBrowser {
     fun session(headless: Boolean = true): BrowserSession {
         current?.let { s ->
             if (s.headless == headless && s.alive()) return s
-            s.close()
+            runCatching { s.close() }
             current = null
         }
         val s = launch(headless)
@@ -215,22 +282,32 @@ object DouyinBrowser {
     fun closeSession() {
         current?.let { runCatching { it.close() } }
         current = null
+        // 双保险：清掉可能残留的旧实例（上次异常退出留下的浏览器仍会锁着 profile）
+        killStaleBrowser()
+    }
+
+    /** 若 browser.pid 记录的进程仍存活（上次异常退出遗留），结束它释放 profile 锁 */
+    private fun killStaleBrowser() {
+        val pid = readBrowserPid() ?: return
+        if (pid > 0 && pid != ProcessHandle.current().pid()) {
+            val h = runCatching { ProcessHandle.of(pid).orElse(null) }.getOrNull()
+            if (h != null && h.isAlive) {
+                val cmd = runCatching { h.info().command().orElse("") }.getOrDefault("").lowercase()
+                val looksBrowser = cmd.isEmpty() || cmd.contains("msedge") || cmd.contains("chrome") ||
+                    cmd.contains("chromium") || cmd.contains("edge")
+                if (looksBrowser) killPidAndWait(pid, 1500)
+            }
+        }
+        runCatching { AppPaths.browserPid.delete() }
     }
 
     private fun launch(headless: Boolean): BrowserSession {
         val exe = BrowserLauncher.findBrowser()
             ?: throw IOException("未找到 Edge 或 Chrome 浏览器：抖音解析需要本机装有 Edge 或 Chrome")
         AppPaths.browserProfile.mkdirs()
-        if (headless) {
-            connectExisting()?.let { return it }
-        } else {
-            // 登录要弹可见窗口：先关掉可能残留的实例，释放 profile
-            connectExisting()?.let {
-                runCatching { it.cdp.call("Browser.close", null, null, 3) }
-                it.close()
-                Thread.sleep(600)
-            }
-        }
+        // 每次启动前先清掉上次遗留的浏览器进程：否则 profile 被锁，新进程会因
+        // "Lock file can not be created"（ProcessSingleton）直接退出，表现为登录没反应
+        killStaleBrowser()
         val portFile = File(AppPaths.browserProfile, "DevToolsActivePort")
         portFile.delete()
 
@@ -241,6 +318,8 @@ object DouyinBrowser {
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",
+            "--disable-background-mode",
+            "--hide-crash-restore-bubble",
             "--window-size=1280,880",
             "--disable-features=msEdgeFirstRunExperience,msEdgeSidebarV2"
         )
@@ -248,57 +327,48 @@ object DouyinBrowser {
             args += listOf("--headless=new", "--disable-gpu")
             args += "about:blank"
         } else {
-            args += "https://www.douyin.com/"
+            // 「我的」页未登录时会直接弹出扫码/验证码登录框，用户不用自己在首页找登录入口
+            args += "https://www.douyin.com/user/self"
         }
         val proc = ProcessBuilder(args)
             .redirectErrorStream(true)
             .redirectOutput(ProcessBuilder.Redirect.appendTo(AppPaths.browserLog))
             .start()
-
-        val deadline = System.currentTimeMillis() + 25_000
-        var port = 0
-        var path = ""
-        while (System.currentTimeMillis() < deadline) {
-            if (portFile.exists()) {
-                val lines = runCatching { portFile.readLines() }.getOrDefault(emptyList())
-                val p = lines.getOrNull(0)?.trim()?.toIntOrNull()
-                val wsPath = lines.getOrNull(1)?.trim().orEmpty()
-                if (p != null && p > 0 && wsPath.startsWith("/devtools/browser/")) {
-                    port = p
-                    path = wsPath
-                    break
+        logBrowser("launch headless=$headless exe=${File(exe).name} processPid=${proc.pid()}")
+        try {
+            val deadline = System.currentTimeMillis() + 25_000
+            var port = 0
+            var path = ""
+            while (System.currentTimeMillis() < deadline) {
+                if (portFile.exists()) {
+                    val lines = runCatching { portFile.readLines() }.getOrDefault(emptyList())
+                    val p = lines.getOrNull(0)?.trim()?.toIntOrNull()
+                    val wsPath = lines.getOrNull(1)?.trim().orEmpty()
+                    if (p != null && p > 0 && wsPath.startsWith("/devtools/browser/")) {
+                        port = p
+                        path = wsPath
+                        break
+                    }
                 }
+                if (!proc.isAlive) {
+                    throw IOException("浏览器启动后立即退出（退出码 ${proc.exitValue()}），详见 ${AppPaths.browserLog.absolutePath}")
+                }
+                Thread.sleep(150)
             }
-            if (!proc.isAlive) {
-                throw IOException("浏览器启动后立即退出（退出码 ${proc.exitValue()}），详见 ${AppPaths.browserLog.absolutePath}")
+            if (port == 0) {
+                throw IOException("等待浏览器调试端口超时，请查看 ${AppPaths.browserLog.absolutePath}")
             }
-            Thread.sleep(150)
-        }
-        if (port == 0) {
-            proc.destroy()
-            throw IOException("等待浏览器调试端口超时，请查看 ${AppPaths.browserLog.absolutePath}")
-        }
-        val cdp = CdpClient("ws://127.0.0.1:$port$path")
-        return BrowserSession(cdp, proc, headless)
-    }
-
-    /** profile 目录里若有上次残留但仍在运行的浏览器，直接复用它 */
-    private fun connectExisting(): BrowserSession? {
-        val portFile = File(AppPaths.browserProfile, "DevToolsActivePort")
-        if (!portFile.exists()) return null
-        val lines = runCatching { portFile.readLines() }.getOrNull() ?: return null
-        val port = lines.getOrNull(0)?.trim()?.toIntOrNull() ?: return null
-        val path = lines.getOrNull(1)?.trim().orEmpty()
-        if (!path.startsWith("/devtools/browser/")) return null
-        return try {
             val cdp = CdpClient("ws://127.0.0.1:$port$path")
-            val s = BrowserSession(cdp, null, true)
-            if (s.alive()) s else {
-                s.close()
-                null
-            }
-        } catch (_: Throwable) {
-            null
+            logBrowser("cdp connected port=$port")
+            val s = BrowserSession(cdp, proc, headless)
+            s.learnPid()
+            return s
+        } catch (t: Throwable) {
+            // 启动中途失败（如运行时缺模块、连不上调试端口）时，把已经拉起的浏览器关掉，避免它占着 profile 锁
+            logBrowser("launch failed: ${t.javaClass.name}: ${t.message}")
+            runCatching { portFile.delete() }
+            runCatching { killPidAndWait(proc.pid(), 800) }
+            throw t
         }
     }
 }
@@ -336,8 +406,9 @@ object DouyinDesktop {
     }
 
     fun loggedInOn(s: BrowserSession): Boolean {
-        val sid = s.page()
-        val result = s.cdp.call("Network.getAllCookies", null, sid)
+        // 浏览器级 Storage.getCookies：不新建标签页。之前用 s.page() 会新开 about:blank 标签并切到前台，
+        // 把可见窗口里的抖音登录页挤到后台，用户只看到一片空白
+        val result = s.cdp.call("Storage.getCookies", null, null)
         val cookies = result.optJSONArray("cookies") ?: return false
         for (i in 0 until cookies.length()) {
             val c = cookies.getJSONObject(i)
@@ -391,8 +462,10 @@ object DouyinLogin {
         try {
             onStatus("请在浏览器窗口中登录抖音（扫码或验证码）…")
             val deadline = System.currentTimeMillis() + 5 * 60_000
+            var tick = 0
             while (System.currentTimeMillis() < deadline) {
                 Thread.sleep(1500)
+                tick++
                 val ok = runCatching { DouyinDesktop.loggedInOn(s) }.getOrDefault(false)
                 if (ok) {
                     Thread.sleep(1500)
@@ -403,6 +476,8 @@ object DouyinLogin {
                     onStatus("浏览器窗口已关闭，登录未完成")
                     return false
                 }
+                // 抖音未登录时偶尔会把页面跳回推荐流并收起登录框：每 3 秒检查一次，登录框不在就点开
+                if (tick % 2 == 0) runCatching { ensureLoginDialog(s) }
             }
             onStatus("等待登录超时")
             return false
@@ -410,7 +485,53 @@ object DouyinLogin {
             DouyinBrowser.closeSession()
         }
     }
+
+    /** 在可见窗口里找到抖音页面：若扫码/验证码登录框还在就不动，不在就点一下页面上的「登录」按钮 */
+    private fun ensureLoginDialog(s: BrowserSession) {
+        val targets = s.cdp.call("Target.getTargets", null, null, 5).optJSONArray("targetInfos") ?: return
+        var targetId: String? = null
+        for (i in 0 until targets.length()) {
+            val t = targets.optJSONObject(i) ?: continue
+            if (t.optString("type") == "page" && t.optString("url").contains("douyin.com")) {
+                targetId = t.getString("targetId")
+                break
+            }
+        }
+        if (targetId == null) return
+        val sid = s.cdp.call(
+            "Target.attachToTarget",
+            JSONObject().put("targetId", targetId).put("flatten", true),
+            null,
+            5
+        ).getString("sessionId")
+        try {
+            s.cdp.call(
+                "Runtime.evaluate",
+                JSONObject().put("expression", LOGIN_DIALOG_JS).put("returnByValue", true),
+                sid,
+                5
+            )
+        } finally {
+            runCatching { s.cdp.call("Target.detachFromTarget", JSONObject().put("sessionId", sid), null, 3) }
+        }
+    }
 }
+
+/** 登录框已显示（扫码登录/验证码登录/手机号登录任一）则返回 dialog；否则点击页面右上角的「登录」 */
+private const val LOGIN_DIALOG_JS = """
+(function(){
+  try {
+    var t = document.body ? document.body.innerText : '';
+    if (t.indexOf('扫码登录') >= 0 || t.indexOf('验证码登录') >= 0 || t.indexOf('手机号登录') >= 0) return 'dialog';
+    var els = [].slice.call(document.querySelectorAll('*')).filter(function(e){
+      return e.children.length === 0 && /^登录$/.test((e.innerText || '').trim());
+    });
+    if (!els.length) return 'no-btn';
+    els[0].click();
+    return 'clicked';
+  } catch (e) { return 'err'; }
+})()
+"""
 
 /**
  * 文档起始注入的钩子：与 Android 端 DouyinWebResolver.HOOK_JS 相同（去掉 AndroidBridge 调用），

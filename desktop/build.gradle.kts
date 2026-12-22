@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.example.pachong"
-version = "1.0.0"
+version = "1.0.1"
 
 dependencies {
     // Compose Multiplatform（桌面）：显式坐标，按当前系统解析对应桌面运行时
@@ -30,9 +30,12 @@ compose.desktop {
     application {
         mainClass = "com.example.pachong.desktop.MainKt"
         nativeDistributions {
+            // CdpClient 用 JDK 自带的 java.net.http.WebSocket 连本机浏览器调试端口；
+            // Compose 生成的精简运行时默认不含该模块，不加会在打包版里报 NoClassDefFoundError: java/net/http/HttpClient
+            modules("java.net.http")
             targetFormats(TargetFormat.Msi)
             packageName = "GreyWolf"
-            packageVersion = "1.0.0"
+            packageVersion = "1.0.1"
             // 注意：description 保持 ASCII。中文 Windows + JDK17 下 jpackage 以系统编码读取参数文件，含中文会报 "Input length = 1"
             description = "GreyWolf - Bilibili / Douyin video parser and downloader (Desktop)"
             vendor = "GreyWolf"
