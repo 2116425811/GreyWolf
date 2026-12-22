@@ -301,6 +301,25 @@ object DouyinBrowser {
         runCatching { AppPaths.browserPid.delete() }
     }
 
+    /**
+     * 兜底清理：按独立配置目录找出残留的 msedge/chrome 并结束。
+     * Windows 上 msedge.exe 有时只是启动器：把浏览器交给子进程后自身立刻退出，
+     * 这时进程句柄失效、pid 追踪不上，只能靠配置目录路径识别残留实例。
+     */
+    private fun killOrphanBrowsers() {
+        if (!isWindows()) return
+        runCatching {
+            val profile = AppPaths.browserProfile.absolutePath
+            val script = "Get-CimInstance Win32_Process | Where-Object { \$_.Name -in @('msedge.exe','chrome.exe') -and \$_.CommandLine -and \$_.CommandLine.IndexOf('$profile', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            val encoded = java.util.Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_16LE))
+            val p = ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded)
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            if (!p.waitFor(8, TimeUnit.SECONDS)) p.destroyForcibly()
+        }
+    }
+
     private fun launch(headless: Boolean): BrowserSession {
         val exe = BrowserLauncher.findBrowser()
             ?: throw IOException("未找到 Edge 或 Chrome 浏览器：抖音解析需要本机装有 Edge 或 Chrome")
@@ -308,6 +327,7 @@ object DouyinBrowser {
         // 每次启动前先清掉上次遗留的浏览器进程：否则 profile 被锁，新进程会因
         // "Lock file can not be created"（ProcessSingleton）直接退出，表现为登录没反应
         killStaleBrowser()
+        killOrphanBrowsers()
         val portFile = File(AppPaths.browserProfile, "DevToolsActivePort")
         portFile.delete()
 
@@ -339,6 +359,7 @@ object DouyinBrowser {
             val deadline = System.currentTimeMillis() + 25_000
             var port = 0
             var path = ""
+            var exitedAt = 0L
             while (System.currentTimeMillis() < deadline) {
                 if (portFile.exists()) {
                     val lines = runCatching { portFile.readLines() }.getOrDefault(emptyList())
@@ -351,7 +372,12 @@ object DouyinBrowser {
                     }
                 }
                 if (!proc.isAlive) {
-                    throw IOException("浏览器启动后立即退出（退出码 ${proc.exitValue()}），详见 ${AppPaths.browserLog.absolutePath}")
+                    // Windows 上 msedge.exe 可能只是启动器：把真正的浏览器交给子进程后自身立刻退出（退出码 0）。
+                    // 先给子进程一点时间写 DevToolsActivePort，超过 4 秒还没写出才判定为启动失败
+                    if (exitedAt == 0L) exitedAt = System.currentTimeMillis()
+                    else if (System.currentTimeMillis() - exitedAt > 4000) {
+                        throw IOException("浏览器启动后立即退出（退出码 ${proc.exitValue()}），详见 ${AppPaths.browserLog.absolutePath}")
+                    }
                 }
                 Thread.sleep(150)
             }
@@ -368,6 +394,7 @@ object DouyinBrowser {
             logBrowser("launch failed: ${t.javaClass.name}: ${t.message}")
             runCatching { portFile.delete() }
             runCatching { killPidAndWait(proc.pid(), 800) }
+            killOrphanBrowsers()
             throw t
         }
     }
