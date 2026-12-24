@@ -25,7 +25,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - aweme_detail.video.play_addr：无水印地址（播放需带 Referer: https://www.douyin.com/）
  * - aweme_detail.video.bit_rate：4K / 2K / 1080P / 720P / 540P 等清晰度档位
  *
- * 登录不是必须的；在 App 内「抖音登录」过的话，WebView 自动带上登录 Cookie。
+ * 图文作品（/video/{id} 会跳到 /note/{id}）不会请求 detail 接口，详情内嵌在页面 SSR 流式脚本中。
+ * 钩子同时定义 window.__dyPickNote(id)：从 __pace_f 脚本里解出 aweme.detail 并包装成 aweme_detail，
+ * 轮询时优先取 __dyDetail，没有就调用 __dyPickNote，后续复用同一套 parseAwemeDetail 解析图片与实况视频。
+ *
+ * App 内「抖音登录」过的话，WebView 自动带上登录 Cookie（v1.7 起解析前需先登录）。
  *
  * 使用注意：必须在主线程调用 resolve()，回调 onDone 已切回主线程。
  */
@@ -104,6 +108,7 @@ object DouyinWebResolver {
         val finished = AtomicBoolean(false)
         var pollRunnable: Runnable? = null
         var timeoutRunnable: Runnable? = null
+        var pollStarted = false
 
         fun cleanup() {
             pollRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -169,7 +174,13 @@ object DouyinWebResolver {
         }
 
         fun startPolling(view: WebView) {
+            if (pollStarted) return
+            pollStarted = true
             var tries = 0
+            // 视频页：拦截到的 aweme/detail 存在 window.__dyDetail；
+            // 图文页：不请求 detail，调用 __dyPickNote 从 SSR 流式脚本里解出详情（包装成 aweme_detail）
+            val pollJs = "(function(){var d=(window.__dyDetail||'');if(d)return d;" +
+                "try{return window.__dyPickNote?window.__dyPickNote('$awemeId'):'';}catch(e){return '';}})()"
             val r = object : Runnable {
                 override fun run() {
                     if (finished.get()) return
@@ -179,7 +190,7 @@ object DouyinWebResolver {
                         return
                     }
                     try {
-                        view.evaluateJavascript("(window.__dyDetail||'')") { value ->
+                        view.evaluateJavascript(pollJs) { value ->
                             if (finished.get()) return@evaluateJavascript
                             val text = decodeJsString(value)
                             if (text.isNotEmpty()) handleDetail(text)
@@ -272,6 +283,54 @@ object DouyinWebResolver {
                 }
               } catch(e) {}
               return xs.apply(this, arguments);
+            };
+          } catch(e) {}
+          // 图文作品（/note/{id}）页面不会请求 aweme/detail，详情直接内嵌在 SSR 流式脚本
+          // self.__pace_f.push([1,"7:[...{\"awemeId\":\"...\",\"aweme\":{...detail...}}..."]]) 里。
+          // 这里从脚本中解出 aweme 对象（把 RSC 的 undefined 占位符字符串替换成 null），包装成 aweme_detail 返回给 Kotlin。
+          try {
+            window.__dyPickNote = function(id){
+              try {
+                if (window.__dyNoteResult) return window.__dyNoteResult;
+                var idStr = String(id);
+                var idJson = '"' + idStr + '"';
+                var ss = document.scripts;
+                for (var i = 0; i < ss.length; i++) {
+                  var t = ss[i].textContent || '';
+                  if (t.indexOf('__pace_f.push') < 0 || t.indexOf(idStr) < 0 || t.indexOf('aweme') < 0) continue;
+                  var m = t.match(/push\(\[1,"([\s\S]*)"\]\)/);
+                  if (!m) continue;
+                  var dec = JSON.parse('"' + m[1] + '"');
+                  if (dec.indexOf('"aweme":') < 0 || dec.indexOf(idJson) < 0) continue;
+                  var k = dec.indexOf('"aweme":');
+                  var start = dec.indexOf('{', k + 8);
+                  if (start < 0) continue;
+                  var depth = 0, inStr = false, esc = false, end = -1;
+                  for (var j = start; j < dec.length; j++) {
+                    var c = dec[j];
+                    if (inStr) {
+                      if (esc) esc = false;
+                      else if (c === '\\') esc = true;
+                      else if (c === '"') inStr = false;
+                    } else {
+                      if (c === '"') inStr = true;
+                      else if (c === '{') depth++;
+                      else if (c === '}') { depth--; if (depth === 0) { end = j + 1; break; } }
+                    }
+                  }
+                  if (end < 0) continue;
+                  var aw = dec.slice(start, end);
+                  var undef = '"' + String.fromCharCode(36) + 'undefined"';
+                  aw = aw.split(undef).join('null');
+                  var obj = JSON.parse(aw);
+                  if (!obj || !obj.detail) continue;
+                  var det = obj.detail;
+                  if (det.awemeId && String(det.awemeId) !== idStr) continue;
+                  window.__dyNoteResult = JSON.stringify({ aweme_detail: det });
+                  return window.__dyNoteResult;
+                }
+              } catch(e) {}
+              return '';
             };
           } catch(e) {}
         })();

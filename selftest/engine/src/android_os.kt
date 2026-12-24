@@ -27,4 +27,5 @@ object Build {
 
 object Environment {
     const val DIRECTORY_MOVIES: String = "Movies"
+    const val DIRECTORY_PICTURES: String = "Pictures"
 }

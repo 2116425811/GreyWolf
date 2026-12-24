@@ -20,6 +20,13 @@ class JSONObject {
 
     private fun raw(key: String): Any? = map[key]
 
+    /** 与 Android org.json 一致：返回原始值（JSONObject / JSONArray / String / Number / Boolean / null） */
+    fun opt(key: String): Any? = when (val v = raw(key)) {
+        is Map<*, *> -> wrap(v)
+        is List<*> -> wrapArray(v)
+        else -> v
+    }
+
     fun getString(key: String): String =
         raw(key) as? String ?: throw RuntimeException("no string: $key")
 
@@ -38,7 +45,11 @@ class JSONObject {
     fun getJSONObject(key: String): JSONObject =
         wrap(raw(key) ?: throw RuntimeException("no object: $key"))
 
-    fun optJSONObject(key: String): JSONObject? = raw(key)?.let { wrap(it) }
+    fun optJSONObject(key: String): JSONObject? = when (val v = raw(key)) {
+        is JSONObject -> v
+        is Map<*, *> -> wrap(v)
+        else -> null
+    }
 
     fun getJSONArray(key: String): JSONArray =
         wrapArray(raw(key) ?: throw RuntimeException("no array: $key"))
@@ -87,7 +98,17 @@ class JSONArray {
     fun getInt(index: Int): Int = (list[index] as Number).toInt()
     fun getLong(index: Int): Long = (list[index] as Number).toLong()
     fun getString(index: Int): String = list[index] as String
-    fun optJSONObject(index: Int): JSONObject? = list[index]?.let { JSONObject.wrap(it) }
+    /** 与 Android org.json 一致：返回原始元素 */
+    fun opt(index: Int): Any? = when (val v = list.getOrNull(index)) {
+        is Map<*, *> -> JSONObject.wrap(v)
+        is List<*> -> JSONObject.wrapArray(v)
+        else -> v
+    }
+    fun optJSONObject(index: Int): JSONObject? = when (val v = list.getOrNull(index)) {
+        is JSONObject -> v
+        is Map<*, *> -> JSONObject.wrap(v)
+        else -> null
+    }
     fun optInt(index: Int, fallback: Int): Int =
         (list.getOrNull(index) as? Number)?.toInt() ?: fallback
     fun optString(index: Int, fallback: String): String =

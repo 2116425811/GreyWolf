@@ -17,11 +17,47 @@ class JSONObject {
         return this
     }
 
+    fun opt(key: String): Any? = when (val v = map[key]) {
+        is Map<*, *> -> {
+            val o = JSONObject()
+            @Suppress("UNCHECKED_CAST")
+            (v as Map<String, Any?>).forEach { (k, value) -> o.put(k, value) }
+            o
+        }
+        is List<*> -> {
+            val a = JSONArray()
+            v.forEach { a.put(it) }
+            a
+        }
+        else -> v
+    }
+
     fun optString(key: String): String = map[key]?.toString() ?: ""
     fun optString(key: String, fallback: String): String = map[key]?.toString() ?: fallback
     fun optLong(key: String): Long = (map[key] as? Number)?.toLong() ?: 0L
     fun optInt(key: String): Int = (map[key] as? Number)?.toInt() ?: 0
     fun optBoolean(key: String): Boolean = map[key] as? Boolean ?: false
+
+    fun optJSONObject(key: String): JSONObject? = when (val v = map[key]) {
+        is JSONObject -> v
+        is Map<*, *> -> {
+            val o = JSONObject()
+            @Suppress("UNCHECKED_CAST")
+            (v as Map<String, Any?>).forEach { (k, value) -> o.put(k, value) }
+            o
+        }
+        else -> null
+    }
+
+    fun optJSONArray(key: String): JSONArray? = when (val v = map[key]) {
+        is JSONArray -> v
+        is List<*> -> {
+            val a = JSONArray()
+            v.forEach { a.put(it) }
+            a
+        }
+        else -> null
+    }
 
     override fun toString(): String = Json.write(map)
 }
@@ -50,6 +86,33 @@ class JSONArray {
         (v as Map<String, Any?>).forEach { (k, value) -> o.put(k, value) }
         return o
     }
+
+    fun optJSONObject(index: Int): JSONObject? {
+        val v = list.getOrNull(index) ?: return null
+        if (v is JSONObject) return v
+        if (v !is Map<*, *>) return null
+        val o = JSONObject()
+        @Suppress("UNCHECKED_CAST")
+        (v as Map<String, Any?>).forEach { (k, value) -> o.put(k, value) }
+        return o
+    }
+
+    fun opt(index: Int): Any? = when (val v = list.getOrNull(index)) {
+        is Map<*, *> -> {
+            val o = JSONObject()
+            @Suppress("UNCHECKED_CAST")
+            (v as Map<String, Any?>).forEach { (k, value) -> o.put(k, value) }
+            o
+        }
+        is List<*> -> {
+            val a = JSONArray()
+            v.forEach { a.put(it) }
+            a
+        }
+        else -> v
+    }
+
+    fun optString(index: Int, fallback: String): String = (list.getOrNull(index) as? String) ?: fallback
 
     override fun toString(): String = Json.write(list)
 }

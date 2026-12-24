@@ -2,6 +2,7 @@ package com.example.pachong.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import com.example.pachong.data.DownloadManager
 import com.example.pachong.data.DownloadPrefs
 import com.example.pachong.data.DownloadTask
 import com.example.pachong.ui.components.MessageBox
+import java.io.File
 
 /** 下载管理页：进度、暂停/继续、删除、打开文件 */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -142,7 +144,7 @@ private fun TaskCard(
     ) {
         Column(Modifier.padding(12.dp)) {
             Text(
-                task.title,
+                if (task.isSlides) "【图文】${task.title}" else task.title,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -150,12 +152,19 @@ private fun TaskCard(
             Spacer(Modifier.height(8.dp))
             when (task.status) {
                 "downloading" -> {
-                    val progress = if (task.totalBytes > 0) task.downloadedBytes.toFloat() / task.totalBytes else 0f
+                    val progress = if (task.totalBytes > 0) {
+                        (task.downloadedBytes.toFloat() / task.totalBytes).coerceIn(0f, 1f)
+                    } else 0f
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val sizeText = if (task.totalBytes > 0) {
+                            "${task.downloadedBytes / 1024 / 1024}MB / ${task.totalBytes / 1024 / 1024}MB"
+                        } else {
+                            "${task.downloadedBytes / 1024}KB"
+                        }
                         Text(
-                            "${(progress * 100).toInt()}%  ${task.downloadedBytes / 1024 / 1024}MB / ${task.totalBytes / 1024 / 1024}MB",
+                            "${(progress * 100).toInt()}%  $sizeText",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -174,12 +183,19 @@ private fun TaskCard(
                     )
                 }
                 "paused" -> {
-                    val progress = if (task.totalBytes > 0) task.downloadedBytes.toFloat() / task.totalBytes else 0f
+                    val progress = if (task.totalBytes > 0) {
+                        (task.downloadedBytes.toFloat() / task.totalBytes).coerceIn(0f, 1f)
+                    } else 0f
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val sizeText = if (task.totalBytes > 0) {
+                            "${task.downloadedBytes / 1024 / 1024}MB / ${task.totalBytes / 1024 / 1024}MB"
+                        } else {
+                            "${task.downloadedBytes / 1024}KB"
+                        }
                         Text(
-                            "已暂停  ${task.downloadedBytes / 1024 / 1024}MB / ${task.totalBytes / 1024 / 1024}MB",
+                            "已暂停  $sizeText",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -189,19 +205,38 @@ private fun TaskCard(
                     }
                 }
                 "done" -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (task.isSlides) {
                         Text(
                             if (task.note.isNotEmpty()) "已完成 · ${task.note}" else "已完成",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = {
-                            val target = playTarget(context, task)
-                            if (target != null) onPlayLocal(target, task.title)
-                            else Toast.makeText(context, "文件已被移动或删除", Toast.LENGTH_SHORT).show()
-                        }) { Text("播放") }
-                        TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = {
+                                if (!openSlidesExternally(context, task)) {
+                                    val where = task.outputPath.ifEmpty { task.filePath }
+                                    Toast.makeText(context, "没有可用的查看器，位置：$where", Toast.LENGTH_LONG).show()
+                                }
+                            }) { Text("查看") }
+                            TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (task.note.isNotEmpty()) "已完成 · ${task.note}" else "已完成",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = {
+                                val target = playTarget(context, task)
+                                if (target != null) onPlayLocal(target, task.title)
+                                else Toast.makeText(context, "文件已被移动或删除", Toast.LENGTH_SHORT).show()
+                            }) { Text("播放") }
+                            TextButton(onClick = { DownloadManager.remove(task.key) }) { Text("删除") }
+                        }
                     }
                 }
                 "error" -> {
@@ -227,6 +262,34 @@ private fun TaskCard(
                 }
             }
         }
+    }
+}
+
+/** 图文作品：用系统查看器打开第一张图片（或第一段实况），成功返回 true */
+private fun openSlidesExternally(context: Context, task: DownloadTask): Boolean {
+    val uriStr = task.outputUri.ifEmpty {
+        val dir = File(task.outputPath.ifEmpty { task.filePath })
+        val first = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.firstOrNull() ?: return false
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", first).toString()
+    }
+    val uri = Uri.parse(uriStr)
+    val mime = context.contentResolver.getType(uri) ?: guessMime(uriStr)
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+}
+
+private fun guessMime(uri: String): String {
+    val path = uri.substringBefore('?').lowercase()
+    return when {
+        path.endsWith(".jpg") || path.endsWith(".jpeg") -> "image/jpeg"
+        path.endsWith(".png") -> "image/png"
+        path.endsWith(".webp") -> "image/webp"
+        path.endsWith(".gif") -> "image/gif"
+        path.endsWith(".mp4") -> "video/mp4"
+        else -> "*/*"
     }
 }
 

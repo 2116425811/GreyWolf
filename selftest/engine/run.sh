@@ -8,6 +8,9 @@ mkdir -p "$OUT" data
 [ -f data/media.bin ] || head -c 31457280 /dev/urandom > data/media.bin
 [ -f data/v.m4s ] || head -c 6291456 /dev/urandom > data/v.m4s
 [ -f data/a.m4s ] || head -c 3145728 /dev/urandom > data/a.m4s
+printf '\xff\xd8\xff\xe0JFIF-test-image-1-%.0s' {1..200} > data/s1.jpg
+printf '\xff\xd8\xff\xe0JFIF-test-image-2-%.0s' {1..150} > data/s2.jpg
+[ -f data/s2.mp4 ] || head -c 1048576 /dev/urandom > data/s2.mp4
 
 python3 server.py data 18090 range  > /dev/null 2>&1 &
 python3 server.py data 19001 ignore > /dev/null 2>&1 &
@@ -15,7 +18,7 @@ sleep 1
 trap 'kill %1 %2 2>/dev/null || true' EXIT
 
 APP=../../app/src/main/java/com/example/pachong/data
-kotlinc src/*.kt "$APP/DownloadManager.kt" "$APP/Models.kt" "$APP/DownloadPrefs.kt" \
+kotlinc src/*.kt "$APP/DownloadManager.kt" "$APP/Models.kt" "$APP/DownloadPrefs.kt" "$APP/DouyinApi.kt" \
   -include-runtime -d "$OUT/test.jar"
 
 run() { echo "=== $1 ==="; shift; java "$@" || true; }
@@ -35,3 +38,12 @@ run "DASH 视频+音频" -Dtest.appdir=build/rD -Dtest.dash=1 -Dtest.cap=64 \
   -jar "$OUT/test.jar" dash
 run "首线不通换线" -Dtest.appdir=build/rF -Dtest.url=http://127.0.0.1:18090/media.bin \
   -Dtest.deadurl=http://127.0.0.1:1/x -Dtest.src=data/media.bin -jar "$OUT/test.jar" normal
+
+rm -rf build/rS build/rG build/gallery
+mkdir -p build/rS build/rG build/gallery
+run "图文作品（应用私有目录）" -Dtest.appdir=build/rS -Dtest.base=http://127.0.0.1:18090 \
+  -jar "$OUT/test.jar" slides
+echo "--- 重开列表（应恢复为已完成） ---"
+java -Dtest.appdir=build/rS -jar "$OUT/test.jar" list
+run "图文作品（相册，图片进 Pictures / 实况进 Movies）" -Dtest.appdir=build/rG \
+  -Dtest.gallerydir=build/gallery -Dtest.base=http://127.0.0.1:18090 -jar "$OUT/test.jar" slidesgallery

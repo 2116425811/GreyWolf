@@ -42,8 +42,11 @@ object DouyinApi {
     data class ParseResult(val item: DouyinItem? = null, val error: String = "")
 
     /**
-     * 解析网页版 aweme detail 返回的 JSON。
-     * - 正常：aweme_detail.video.play_addr / bit_rate → 无水印地址 + 清晰度列表
+     * 解析作品详情 JSON。兼容两种来源：
+     * - 网页接口 aweme/detail（snake_case：aweme_detail.video.play_addr.url_list …）
+     * - 图文 /note 页面 SSR 流式数据（camelCase：detail.images[].urlList …，由 WebView 侧包装成 aweme_detail）
+     * 图文作品：images 非空，按原图地址返回（video 里通常只是背景音乐，不能当视频下载）
+     * 普通视频：video.play_addr / bit_rate → 无水印地址 + 清晰度列表
      * - 不可见：aweme_detail 为 null，filter_detail.filter_reason 给出原因
      */
     fun parseAwemeDetail(awemeId: String, json: String): ParseResult {
@@ -52,35 +55,65 @@ object DouyinApi {
         } catch (_: Throwable) {
             return ParseResult(error = "接口返回不是合法 JSON")
         }
-        val detail = root.optJSONObject("aweme_detail")
+        val detail = root.optJSONObject("aweme_detail") ?: root.optJSONObject("detail")
         if (detail == null) {
             val filter = root.optJSONObject("filter_detail")
             val reason = filter?.optString("filter_reason").orEmpty()
             val msg = filter?.optString("detail_msg").orEmpty()
             val text = when (reason) {
-                "status_audit_not_pass" -> "该视频未通过审核或已下架，网页端无法观看"
-                "status_deleted" -> "该视频已删除"
-                "status_not_exist" -> "视频不存在"
-                "status_private" -> "该视频仅作者本人可见"
-                "status_friend_visible" -> "该视频仅好友可见"
+                "status_audit_not_pass" -> "该作品未通过审核或已下架，网页端无法观看"
+                "status_deleted" -> "该作品已删除"
+                "status_not_exist" -> "作品不存在"
+                "status_private" -> "该作品仅作者本人可见"
+                "status_friend_visible" -> "该作品仅好友可见"
                 "" -> ""
-                else -> "视频不可用（$reason）"
+                else -> "作品不可用（$reason）"
             }
-            return ParseResult(error = msg.ifEmpty { text }.ifEmpty { "视频不可用" })
+            return ParseResult(error = msg.ifEmpty { text }.ifEmpty { "作品不可用" })
         }
         val video = detail.optJSONObject("video")
-        val playAddr = video?.optJSONObject("play_addr")
-        val defaultUrl = firstUrl(playAddr?.optJSONArray("url_list"))
-        if (defaultUrl.isEmpty()) {
-            val images = detail.optJSONArray("images")
-            if (images != null && images.length() > 0) {
-                return ParseResult(error = "图文作品，暂不支持下载")
-            }
-            return ParseResult(error = "未取到播放地址")
-        }
         val author = detail.optJSONObject("author")?.optString("nickname").orEmpty()
+            .ifEmpty { detail.optJSONObject("authorInfo")?.optString("nickname").orEmpty() }
         val desc = detail.optString("desc").trim()
+
+        // 图文作品：逐张图片下载；实况图顺带保存对应视频
+        val imagesArr = detail.optJSONArray("images")
+        if (imagesArr != null && imagesArr.length() > 0) {
+            val images = mutableListOf<DouyinImage>()
+            for (i in 0 until imagesArr.length()) {
+                val img = imagesArr.optJSONObject(i) ?: continue
+                val url = pickImageUrl(img)
+                if (url.isEmpty()) continue
+                images.add(
+                    DouyinImage(
+                        url = url,
+                        videoUrl = extractPlayUrl(img.optJSONObject("video")),
+                        width = img.optInt("width"),
+                        height = img.optInt("height")
+                    )
+                )
+            }
+            if (images.isEmpty()) return ParseResult(error = "未取到图文作品的图片地址")
+            val live = images.count { it.videoUrl.isNotEmpty() }
+            val label = "图文 ${images.size} 张" + if (live > 0) " · 含 $live 段实况" else ""
+            return ParseResult(
+                item = DouyinItem(
+                    awemeId = awemeId,
+                    title = desc.ifEmpty { "抖音图文 #$awemeId" },
+                    coverUrl = images.first().url,
+                    playUrl = "",
+                    author = author,
+                    quality = label,
+                    qualities = emptyList(),
+                    images = images
+                )
+            )
+        }
+
+        val defaultUrl = extractPlayUrl(video)
+        if (defaultUrl.isEmpty()) return ParseResult(error = "未取到播放地址")
         val cover = firstUrl(video?.optJSONObject("cover")?.optJSONArray("url_list"))
+            .ifEmpty { firstUrl(video?.optJSONArray("coverUrlList")) }
         val qualities = buildQualities(video, defaultUrl)
         // 默认选 H.264 里分辨率最高的一档；没有 H.264 时退回列表第一档
         val preferred = qualities.firstOrNull { !it.label.contains("HEVC") } ?: qualities.first()
@@ -105,27 +138,69 @@ object DouyinApi {
     private fun firstUrl(arr: JSONArray?): String {
         if (arr == null) return ""
         for (i in 0 until arr.length()) {
-            val s = arr.optString(i, "")
+            val e = arr.opt(i)
+            val s = when (e) {
+                is String -> e
+                is JSONObject -> e.optString("src").ifEmpty { e.optString("url") }
+                else -> ""
+            }
             if (s.isNotEmpty()) return s
         }
         return ""
     }
 
+    /** 把各种 URL 容器（字符串数组 / {src} 数组 / {url_list} / {urlList} / 单字符串）统一成列表 */
+    private fun urlsOf(v: Any?): List<String> {
+        val out = mutableListOf<String>()
+        when (v) {
+            is JSONArray -> for (i in 0 until v.length()) out.addAll(urlsOf(v.opt(i)))
+            is JSONObject -> {
+                val ul = v.optJSONArray("url_list") ?: v.optJSONArray("urlList")
+                if (ul != null) out.addAll(urlsOf(ul))
+                if (out.isEmpty()) v.optString("src").takeIf { it.isNotEmpty() }?.let { out.add(it) }
+                if (out.isEmpty()) v.optString("url").takeIf { it.isNotEmpty() }?.let { out.add(it) }
+            }
+            is String -> if (v.isNotEmpty()) out.add(v)
+        }
+        return out
+    }
+
+    /** 兼容 play_addr.url_list（接口）与 playAddr[{src}]（页面 SSR）两种结构 */
+    private fun extractPlayUrl(video: JSONObject?): String {
+        if (video == null) return ""
+        val pa: Any? = video.optJSONObject("play_addr") ?: video.opt("playAddr")
+        return urlsOf(pa).firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+
+    /** 选图文原图：优先普通地址里的 jpeg/png（无水印），其次下载地址里的 jpeg/png，最后退回任意地址 */
+    private fun pickImageUrl(img: JSONObject): String {
+        val normal = urlsOf(img.opt("url_list") ?: img.opt("urlList"))
+        val download = urlsOf(img.opt("download_url_list") ?: img.opt("downloadUrlList"))
+        fun nonWebp(list: List<String>): String? = list.firstOrNull { u ->
+            val p = u.substringBefore('?').lowercase()
+            p.endsWith(".jpeg") || p.endsWith(".jpg") || p.endsWith(".png")
+        }
+        return nonWebp(normal) ?: nonWebp(download) ?: normal.firstOrNull() ?: download.firstOrNull().orEmpty()
+    }
+
     /** 从 bit_rate 数组构建清晰度列表：按「分辨率 + 编码」去重保留最高码率，按分辨率从高到低排序 */
     private fun buildQualities(video: JSONObject?, defaultUrl: String): List<DouyinQuality> {
         val best = LinkedHashMap<String, Pair<Int, String>>() // label -> (bitrate, url)
-        val arr = video?.optJSONArray("bit_rate")
+        val arr = video?.optJSONArray("bit_rate") ?: video?.optJSONArray("bitRateList")
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val it = arr.optJSONObject(i) ?: continue
-                val pa = it.optJSONObject("play_addr") ?: continue
-                val url = firstUrl(pa.optJSONArray("url_list"))
+                val pa = it.optJSONObject("play_addr")
+                val url = (if (pa != null) urlsOf(pa).firstOrNull() else urlsOf(it.opt("playAddr")).firstOrNull()).orEmpty()
                 if (url.isEmpty()) continue
-                val short = minOf(pa.optInt("width"), pa.optInt("height"))
-                val h265 = it.optInt("is_h265") == 1 || it.optInt("is_bytevc1") == 1
-                val res = if (short > 0) resolutionLabel(short) else it.optString("gear_name").ifEmpty { "未知" }
+                val w = pa?.optInt("width") ?: it.optInt("width")
+                val h = pa?.optInt("height") ?: it.optInt("height")
+                val short = minOf(w, h)
+                val h265 = it.optInt("is_h265") == 1 || it.optInt("is_bytevc1") == 1 || it.optInt("isH265") == 1
+                val res = if (short > 0) resolutionLabel(short)
+                    else it.optString("gear_name").ifEmpty { it.optString("gearName").ifEmpty { "未知" } }
                 val label = "$res ${if (h265) "HEVC" else "H.264"}"
-                val br = it.optInt("bit_rate")
+                val br = it.optInt("bit_rate").takeIf { b -> b > 0 } ?: it.optInt("bitRate")
                 val cur = best[label]
                 if (cur == null || br > cur.first) best[label] = Pair(br, url)
             }

@@ -58,10 +58,52 @@ fun main(args: Array<String>) {
     val f = DouyinApi.parseAwemeDetail("7703570153082749504", filtered)
     check("filter_detail 给出可读原因", f.item == null && f.error.contains("未通过审核"), f.error)
 
-    // 图文
-    val img = """{"aweme_detail":{"desc":"图文","images":[{},{}],"video":null}}"""
-    val g = DouyinApi.parseAwemeDetail("1", img)
-    check("图文作品提示", g.item == null && g.error.contains("图文"), g.error)
+    // 图文：/note 页面 SSR 流式数据（camelCase，字段与真实抓取一致）
+    val ssr = File(dir, "aweme_note_ssr.json").readText()
+    val n = DouyinApi.parseAwemeDetail("7722354685421003647", ssr)
+    val ni = n.item
+    check("图文 SSR 解析成功", ni != null, n.error)
+    if (ni != null) {
+        check("识别为图文", ni.isSlides && ni.images.size == 2 && ni.hasLiveImages && ni.liveCount == 1)
+        check("图文标题=desc", ni.title.startsWith("宝宝们原视频"), ni.title.take(20))
+        check("图文作者 authorInfo.nickname", ni.author == "小埋", ni.author)
+        check("图文不把背景音乐当视频", ni.playUrl.isEmpty() && ni.qualities.isEmpty())
+        check(
+            "图文优先无水印 jpeg 而非 webp",
+            ni.images[0].url.endsWith(".jpeg?x-expires=1") && ni.images[0].url.contains("aweme-images"),
+            ni.images[0].url.take(80)
+        )
+        check(
+            "实况视频地址",
+            ni.images[1].videoUrl == "https://v3-web.douyinvod.com/abc/live.mp4?a=1",
+            ni.images[1].videoUrl
+        )
+        check("封面=首图", ni.coverUrl == ni.images[0].url)
+        check(
+            "图文尺寸、数量与标签",
+            ni.images[0].width == 1320 && ni.images[0].height == 1006 && ni.quality == "图文 2 张 · 含 1 段实况",
+            ni.quality
+        )
+    }
+
+    // 图文：aweme/detail 接口结构（snake_case）
+    val apiNote = File(dir, "aweme_note_api.json").readText()
+    val n2 = DouyinApi.parseAwemeDetail("7722354685421003647", apiNote)
+    val ni2 = n2.item
+    check("图文接口结构解析成功", ni2 != null && ni2.isSlides && ni2.images.size == 2, n2.error)
+    if (ni2 != null) {
+        check(
+            "接口结构取无水印 jpeg 原图",
+            ni2.images[0].url.endsWith(".jpeg") && !ni2.images[0].url.contains("water"),
+            ni2.images[0].url
+        )
+        check("接口结构实况地址", ni2.images[1].videoUrl == "https://v3-web.douyinvod.com/def/live.mp4", ni2.images[1].videoUrl)
+    }
+
+    // 图文但没有图片地址
+    val imgEmpty = """{"aweme_detail":{"desc":"图文","images":[{},{}],"video":null}}"""
+    val g = DouyinApi.parseAwemeDetail("1", imgEmpty)
+    check("图文缺图片地址给出原因", g.item == null && g.error.contains("图片地址"), g.error)
 
     // 坏输入
     check("非法 JSON 不崩溃", DouyinApi.parseAwemeDetail("1", "<html>").let { it.item == null && it.error.isNotEmpty() })

@@ -72,6 +72,7 @@ class ContentValues {
 class ContentResolver {
     companion object {
         val files = HashMap<String, java.io.File>()
+        val history = ArrayList<ContentValues>()
         private var seq = 0
     }
 
@@ -82,6 +83,7 @@ class ContentResolver {
         f.parentFile?.mkdirs()
         val u = android.net.Uri("content://media/external/video/${++seq}")
         files[u.value] = f
+        history.add(ContentValues().also { c -> c.map.putAll(values?.map.orEmpty()) })
         return u
     }
 

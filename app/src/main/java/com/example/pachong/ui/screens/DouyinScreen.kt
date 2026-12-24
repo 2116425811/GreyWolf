@@ -47,7 +47,7 @@ import com.example.pachong.data.ImageLoaders
 import com.example.pachong.ui.components.MessageBox
 
 /**
- * 抖音模块：分享链接批量解析无水印视频 → 视频列表 → 点击播放 / 下载
+ * 抖音模块：分享链接批量解析作品（视频 / 图文）→ 列表 → 视频可播放，视频与图文都可下载
  * 与 B站侧体验对齐：列表浏览、播放、下载管理统一复用 DownloadManager
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,16 +84,16 @@ fun DouyinScreen(
                 message = if (result.errors.isNotEmpty()) {
                     result.errors.joinToString("\n")
                 } else {
-                    "未解析到视频，请确认分享内容格式（如 https://v.douyin.com/xxxx 或视频ID）"
+                    "未解析到作品，请确认分享内容格式（如 https://v.douyin.com/xxxx 或作品ID）"
                 }
             } else {
                 // 同一视频重复解析时不重复入列（列表 key 是 awemeId + playUrl）
                 val fresh = result.items.filter { new -> items.none { it.awemeId == new.awemeId } }
                 items.addAll(0, fresh)
                 message = if (result.errors.isEmpty()) {
-                    "成功解析 ${fresh.size} 条无水印视频"
+                    "成功解析 ${fresh.size} 个作品"
                 } else {
-                    "成功解析 ${fresh.size} 条，${result.errors.size} 条失败：${result.errors.joinToString("；")}"
+                    "成功解析 ${fresh.size} 个，${result.errors.size} 个失败：${result.errors.joinToString("；")}"
                 }
                 shareText = ""
             }
@@ -104,7 +104,7 @@ fun DouyinScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text("抖音视频") },
+                title = { Text("抖音作品") },
                 actions = {
                     TextButton(onClick = onLoginClick) {
                         Text(if (loggedIn) "已登录" else "抖音登录")
@@ -140,7 +140,7 @@ fun DouyinScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("解析中...")
                     } else {
-                        Text("解析无水印视频")
+                        Text("解析作品（视频 / 图文）")
                     }
                 }
                 message?.let {
@@ -164,14 +164,25 @@ fun DouyinScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(items, key = { it.awemeId + it.playUrl }) { item ->
+                    items(items, key = { it.awemeId }) { item ->
                         DouyinCard(
                             item = item,
                             imageLoader = ImageLoaders.douyin(context),
-                            onPlay = { onPlay(item) },
+                            onPlay = {
+                                if (item.isSlides) {
+                                    Toast.makeText(context, "图文作品请点右侧「下载全部」保存到本地", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    onPlay(item)
+                                }
+                            },
                             onDownload = {
-                                DownloadManager.start(context, item.playUrl, item.title, null)
-                                Toast.makeText(context, "已开始下载", Toast.LENGTH_SHORT).show()
+                                if (item.isSlides) {
+                                    DownloadManager.startDouyinSlides(context, item)
+                                    Toast.makeText(context, "已开始下载图文（${item.images.size} 张）", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    DownloadManager.start(context, item.playUrl, item.title, null)
+                                    Toast.makeText(context, "已开始下载", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         )
                     }
@@ -181,7 +192,7 @@ fun DouyinScreen(
     }
 }
 
-/** 抖音视频条目卡片：封面 + 标题 + 作者 + 下载按钮 */
+/** 抖音作品卡片：封面 + 标题 + 作者/清晰度 + 下载按钮（图文为「下载全部」） */
 @Composable
 private fun DouyinCard(
     item: DouyinItem,
@@ -226,7 +237,7 @@ private fun DouyinCard(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = onDownload) { Text("下载") }
+            TextButton(onClick = onDownload) { Text(if (item.isSlides) "下载全部" else "下载") }
         }
     }
 }

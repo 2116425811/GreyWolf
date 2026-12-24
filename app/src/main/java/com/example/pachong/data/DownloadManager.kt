@@ -1,11 +1,16 @@
 package com.example.pachong.data
 
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.webkit.CookieManager
 import androidx.compose.runtime.mutableStateListOf
+import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -14,6 +19,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -85,6 +91,14 @@ object DownloadManager {
                     put("cid", t.cid)
                     put("epId", t.epId)
                     put("qn", t.qn)
+                    put("awemeId", t.awemeId)
+                    put("slides", t.isSlides)
+                    if (t.isSlides) {
+                        put("images", imagesToJson(t.dyImages))
+                        val uris = JSONArray()
+                        t.outputUris.toList().forEach { uris.put(it) }
+                        put("uris", uris)
+                    }
                     put(
                         "path",
                         t.outputPath.ifEmpty {
@@ -112,10 +126,8 @@ object DownloadManager {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val path = o.optString("path")
-                if (path.isEmpty()) continue
-                val file = File(path)
-                val exists = file.exists() && file.length() > 0L
-
+                val isSlides = o.optBoolean("slides")
+                if (!isSlides && path.isEmpty()) continue
                 val t = DownloadTask(
                     url = o.optString("url"),
                     title = o.optString("title"),
@@ -123,15 +135,61 @@ object DownloadManager {
                     bvid = o.optString("bvid"),
                     cid = o.optLong("cid"),
                     epId = o.optLong("epId"),
-                    qn = o.optInt("qn")
+                    qn = o.optInt("qn"),
+                    awemeId = o.optString("awemeId"),
+                    isSlides = isSlides,
+                    dyImages = imagesFromJson(o.optJSONArray("images"))
                 )
                 if (tasks.any { it.key == t.key }) continue
-
-                t.filePath = file.absolutePath
                 val storedStatus = o.optString("status")
                 val uri = o.optString("uri")
                 val stored = o.optLong("total")
                 val done = o.optLong("done")
+
+                // 图文作品：多文件文件夹，不能按单文件长度判断
+                if (isSlides) {
+                    val urisArr = o.optJSONArray("uris")
+                    if (urisArr != null) {
+                        for (k in 0 until urisArr.length()) {
+                            val u = urisArr.optString(k, "")
+                            if (u.isNotEmpty()) t.outputUris.add(u)
+                        }
+                    }
+                    t.totalBytes = stored
+                    t.downloadedBytes = done
+                    val dir = if (path.isNotEmpty() && !path.startsWith("content://")) File(path) else null
+                    when {
+                        // 已交付到相册/自定义文件夹：暂存目录删了，按 Uri 记录恢复成已完成
+                        storedStatus == "done" && uri.isNotEmpty() -> {
+                            t.status = "done"
+                            t.outputUri = uri
+                            t.outputPath = uri
+                            t.filePath = ""
+                            t.localFile = null
+                        }
+                        storedStatus == "done" && dir != null && dir.isDirectory -> {
+                            t.status = "done"
+                            t.outputPath = dir.absolutePath
+                            t.filePath = dir.absolutePath
+                            t.localFile = dir
+                        }
+                        storedStatus == "done" -> {
+                            t.status = "error"
+                            t.errorMsg = "本地文件不存在，可重试"
+                        }
+                        else -> {
+                            // 未完成：保留任务，继续时重新下载（暂存目录还在就复用）
+                            t.status = "paused"
+                            if (dir != null && dir.isDirectory) t.filePath = dir.absolutePath
+                        }
+                    }
+                    tasks.add(t)
+                    continue
+                }
+
+                val file = File(path)
+                val exists = file.exists() && file.length() > 0L
+                t.filePath = file.absolutePath
                 val safe = o.optLong("safe")
                 val size = if (exists) file.length() else 0L
                 // 预分配过的文件可能比真实进度长，优先信持久化的连续水位
@@ -859,7 +917,13 @@ object DownloadManager {
         val task = tasks.firstOrNull { it.key == id || it.url == id } ?: return
         if (task.status == "downloading" || task.queued) return
 
-        if (task.isBili) {
+        if (task.isSlides) {
+            task.status = "pending"
+            task.errorMsg = ""
+            task.queued = true
+            enqueue { runDouyinSlides(context.applicationContext, task) }
+            persist()
+        } else if (task.isBili) {
             task.status = "pending"
             task.errorMsg = ""
             task.queued = true
@@ -877,8 +941,15 @@ object DownloadManager {
         task.conns.toList().forEach { runCatching { it.disconnect() } }
 
         deleteOutput(appContext, task)
-        task.localFile?.delete()
-        if (task.filePath.isNotEmpty()) runCatching { File(task.filePath).delete() }
+        if (task.isSlides) {
+            if (task.filePath.isNotEmpty()) runCatching { File(task.filePath).deleteRecursively() }
+            if (task.outputPath.isNotEmpty() && !task.outputPath.startsWith("content://")) {
+                runCatching { File(task.outputPath).deleteRecursively() }
+            }
+        } else {
+            task.localFile?.delete()
+            if (task.filePath.isNotEmpty()) runCatching { File(task.filePath).delete() }
+        }
 
         tasks.remove(task)
         persist()
@@ -979,6 +1050,455 @@ object DownloadManager {
                 task.errorMsg = e.message ?: "下载失败"
             }
         }.start()
+    }
+
+    // ==================== 抖音图文作品（多文件文件夹） ====================
+
+    /** 开始下载图文作品：全部图片（实况图附带视频）保存到以标题命名的文件夹 */
+    fun startDouyinSlides(context: Context, item: DouyinItem) {
+        if (item.images.isEmpty()) return
+        val key = "dy:slides:${item.awemeId}"
+        val existing = tasks.firstOrNull { it.key == key }
+        if (existing != null) {
+            if (existing.status == "downloading" || existing.status == "pending" ||
+                existing.queued || existing.status == "done"
+            ) return
+            // 失败/暂停的旧任务：用最新解析到的地址重下
+            existing.dyImages = item.images
+            existing.status = "pending"
+            existing.errorMsg = ""
+            existing.note = ""
+            existing.queued = true
+            enqueue { runDouyinSlides(context.applicationContext, existing) }
+            persist()
+            return
+        }
+        val task = DownloadTask(
+            url = "",
+            title = item.title,
+            awemeId = item.awemeId,
+            isSlides = true,
+            dyImages = item.images
+        )
+        tasks.add(0, task)
+        task.status = "pending"
+        task.queued = true
+        enqueue { runDouyinSlides(context.applicationContext, task) }
+        persist()
+    }
+
+    private fun runDouyinSlides(context: Context, task: DownloadTask) {
+        if (task.status == "paused" || task.status == "deleted") {
+            task.queued = false
+            return
+        }
+        val gen = task.generation + 1
+        task.generation = gen
+        task.queued = false
+        val images = task.dyImages
+        if (images.isEmpty()) {
+            ui { if (task.generation == gen) { task.status = "error"; task.errorMsg = "没有可下载的图片" } }
+            persist()
+            return
+        }
+
+        try {
+            ui {
+                if (task.generation == gen) {
+                    task.status = "downloading"
+                    task.errorMsg = ""
+                    task.note = ""
+                    task.outputUri = ""
+                    task.outputUris.clear()
+                    task.localFile = null
+                    task.totalBytes = 0L
+                    task.downloadedBytes = 0L
+                }
+            }
+
+            // 暂存目录：继续/重试时复用上次目录，否则新建唯一目录，避免覆盖同名任务
+            val root = DownloadPrefs.stagingDir(context)
+            val base = sanitizeFileName(task.title).take(40).ifEmpty { "抖音图文_${task.awemeId}" }
+            val reuse = task.filePath.takeIf { it.isNotEmpty() }?.let { File(it) }
+                ?.takeIf { it.parentFile?.absolutePath == root.absolutePath }
+            val dir = reuse ?: uniqueStagingDir(root, base)
+            if (dir.exists()) dir.deleteRecursively()
+            if (!dir.mkdirs()) throw IOException("无法创建保存目录")
+            task.filePath = dir.absolutePath
+
+            // 预估总大小（HEAD 不支持时返回 0，不影响下载）
+            var expectedTotal = 0L
+            for (img in images) {
+                expectedTotal += probeDouyinSize(img.url)
+                if (img.videoUrl.isNotEmpty()) expectedTotal += probeDouyinSize(img.videoUrl)
+            }
+            ui { if (task.generation == gen) task.totalBytes = expectedTotal }
+
+            var completed = 0L
+            for ((idx, img) in images.withIndex()) {
+                if (task.generation != gen || task.status != "downloading") break
+                val num = idx + 1
+                val ext = extFromUrl(img.url).ifEmpty { "jpg" }
+                val imgFile = File(dir, String.format(Locale.US, "%02d.%s", num, ext))
+                val beforeImg = completed
+                completed += downloadDouyinFile(img.url, imgFile, task, gen) { written ->
+                    val total = beforeImg + written
+                    ui { if (task.generation == gen && task.status == "downloading") task.downloadedBytes = total }
+                }
+                if (task.generation != gen || task.status != "downloading") break
+                normalizeImageFile(imgFile)
+
+                if (img.videoUrl.isNotEmpty()) {
+                    val liveFile = File(dir, String.format(Locale.US, "%02d_实况.mp4", num))
+                    val beforeLive = completed
+                    completed += downloadDouyinFile(img.videoUrl, liveFile, task, gen) { written ->
+                        val total = beforeLive + written
+                        ui { if (task.generation == gen && task.status == "downloading") task.downloadedBytes = total }
+                    }
+                    if (task.generation != gen || task.status != "downloading") break
+                }
+            }
+
+            if (task.generation != gen) return
+            if (task.status == "paused" || task.status == "deleted") {
+                persist()
+                return
+            }
+
+            val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
+            if (files.isEmpty()) throw IOException("没有下载到任何文件")
+            val total = files.sumOf { it.length() }
+            ui {
+                if (task.generation == gen) {
+                    task.totalBytes = total
+                    task.downloadedBytes = total
+                }
+            }
+            deliverSlides(context, task, dir, files, images)
+        } catch (t: Throwable) {
+            if (task.generation != gen) return
+            if (task.status == "paused" || task.status == "deleted") {
+                persist()
+                return
+            }
+            ui {
+                if (task.generation == gen) {
+                    task.status = "error"
+                    task.errorMsg = t.message ?: t.javaClass.simpleName
+                }
+            }
+            persist()
+        }
+    }
+
+    /** 下载单个图文文件；连接断开/暂停时由调用方根据任务状态收尾 */
+    private fun downloadDouyinFile(
+        url: String,
+        file: File,
+        task: DownloadTask,
+        gen: Int,
+        onProgress: (Long) -> Unit
+    ): Long {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = CONNECT_TIMEOUT
+        conn.readTimeout = READ_TIMEOUT
+        conn.instanceFollowRedirects = true
+        applyDouyinHeaders(conn)
+        task.conns.add(conn)
+        try {
+            val code = conn.responseCode
+            if (code != 200 && code != 206) throw IOException("HTTP $code")
+            val expected = conn.contentLengthLong
+            file.parentFile?.mkdirs()
+            var written = 0L
+            FileOutputStream(file, false).use { out ->
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(BUF_SIZE)
+                    var last = 0L
+                    while (true) {
+                        if (task.generation != gen || task.status != "downloading") break
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                        written += r
+                        val now = System.currentTimeMillis()
+                        if (now - last > 200) {
+                            last = now
+                            onProgress(written)
+                        }
+                    }
+                    onProgress(written)
+                }
+            }
+            if (task.generation != gen || task.status != "downloading") return written
+            if (expected > 0 && written != expected) throw IOException("下载不完整（$written/$expected）")
+            return written
+        } finally {
+            task.conns.remove(conn)
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private fun applyDouyinHeaders(conn: HttpURLConnection) {
+        conn.setRequestProperty("User-Agent", DouyinApi.DESKTOP_UA)
+        conn.setRequestProperty("Referer", "https://www.douyin.com/")
+        conn.setRequestProperty("Accept", "*/*")
+        conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+        val cookies = runCatching { CookieManager.getInstance().getCookie("https://www.douyin.com/") }.getOrNull()
+        if (!cookies.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookies)
+    }
+
+    /** HEAD 探测文件大小，失败返回 0 */
+    private fun probeDouyinSize(url: String): Long {
+        var conn: HttpURLConnection? = null
+        try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            conn = c
+            c.requestMethod = "HEAD"
+            c.connectTimeout = CONNECT_TIMEOUT
+            c.readTimeout = 15_000
+            c.instanceFollowRedirects = true
+            applyDouyinHeaders(c)
+            val code = c.responseCode
+            val len = c.contentLengthLong
+            return if (code in 200..299 && len > 0) len else 0L
+        } catch (_: Throwable) {
+            return 0L
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    private fun sanitizeFileName(name: String): String =
+        name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().trimEnd('.')
+
+    private fun uniqueStagingDir(root: File, base: String): File {
+        var name = base
+        var n = 1
+        while (File(root, name).exists()) {
+            name = "$base ($n)"
+            n++
+        }
+        return File(root, name)
+    }
+
+    private fun uniqueTreeFolder(tree: DocumentFile, base: String): DocumentFile? {
+        var name = base
+        var n = 1
+        while (tree.findFile(name) != null) {
+            name = "$base ($n)"
+            n++
+        }
+        return tree.createDirectory(name)
+    }
+
+    /** 从 URL 路径推断图片扩展名（jpg / png / webp / gif），未知时返回空串 */
+    private fun extFromUrl(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').substringAfterLast('/').lowercase()
+        val dot = path.lastIndexOf('.')
+        if (dot < 0) return ""
+        return when (val ext = path.substring(dot + 1)) {
+            "jpeg" -> "jpg"
+            "jpg", "png", "webp", "gif" -> ext
+            else -> ""
+        }
+    }
+
+    /** 按文件头修正图片扩展名，避免 CDN 返回格式与 URL 后缀不一致 */
+    private fun normalizeImageFile(file: File) {
+        if (!file.exists()) return
+        val head = ByteArray(12)
+        val n = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+        fun b(i: Int) = if (i < n) head[i].toInt() and 0xFF else -1
+        val actual = when {
+            n >= 3 && b(0) == 0xFF && b(1) == 0xD8 && b(2) == 0xFF -> "jpg"
+            n >= 4 && b(0) == 0x89 && b(1) == 0x50 && b(2) == 0x4E && b(3) == 0x47 -> "png"
+            n >= 3 && b(0) == 0x47 && b(1) == 0x49 && b(2) == 0x46 -> "gif"
+            n >= 12 && b(0) == 0x52 && b(1) == 0x49 && b(2) == 0x46 && b(3) == 0x46 &&
+                b(8) == 0x57 && b(9) == 0x45 && b(10) == 0x42 && b(11) == 0x50 -> "webp"
+            else -> return
+        }
+        val cur = file.extension.lowercase()
+        val same = cur == actual || (actual == "jpg" && cur == "jpeg")
+        if (same) return
+        val target = File(file.parentFile, "${file.nameWithoutExtension}.$actual")
+        if (target.exists()) target.delete()
+        runCatching { file.renameTo(target) }
+    }
+
+    private fun mimeOf(file: File): String = when (file.extension.lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "mp4" -> "video/mp4"
+        else -> "application/octet-stream"
+    }
+
+    /** 图文作品按保存位置交付：相册（图片进 Pictures，实况进 Movies）、自定义文件夹或应用私有目录 */
+    private fun deliverSlides(
+        context: Context,
+        task: DownloadTask,
+        dir: File,
+        files: List<File>,
+        images: List<DouyinImage>
+    ) {
+        val live = files.count { it.extension.equals("mp4", true) }
+        val summary = "图文 ${images.size} 张" + if (live > 0) " · 含 $live 段实况" else ""
+        val total = files.sumOf { it.length() }
+
+        fun markDone(folder: File?, uri: String, path: String, uris: List<String>, noteText: String) {
+            ui {
+                if (task.status == "deleted") return@ui
+                task.localFile = folder
+                task.filePath = folder?.absolutePath ?: ""
+                task.outputUri = uri
+                task.outputPath = path
+                task.outputUris.clear()
+                task.outputUris.addAll(uris)
+                task.status = "done"
+                task.errorMsg = ""
+                task.note = noteText
+                task.totalBytes = total
+                task.downloadedBytes = total
+                task.safeBytes = total
+            }
+            persist()
+        }
+
+        when (DownloadPrefs.mode) {
+            DownloadPrefs.MODE_PRIVATE -> {
+                markDone(dir, "", dir.absolutePath, emptyList(), "$summary · 应用私有目录")
+            }
+            DownloadPrefs.MODE_TREE -> {
+                val created = mutableListOf<String>()
+                var subDir: DocumentFile? = null
+                var ok = false
+                try {
+                    val treeUri = DownloadPrefs.treeUri
+                    val tree = if (treeUri.isEmpty()) null else DocumentFile.fromTreeUri(context, Uri.parse(treeUri))
+                    if (tree != null) {
+                        subDir = uniqueTreeFolder(tree, dir.name)
+                        if (subDir != null) {
+                            for (f in files) {
+                                val doc = subDir.createFile(mimeOf(f), f.name)
+                                    ?: throw IOException("无法创建 ${f.name}")
+                                created.add(doc.uri.toString())
+                                context.contentResolver.openOutputStream(doc.uri)?.use { out ->
+                                    f.inputStream().use { it.copyTo(out, 256 * 1024) }
+                                } ?: throw IOException("无法写入 ${f.name}")
+                            }
+                            ok = true
+                        }
+                    }
+                } catch (_: Throwable) {
+                    ok = false
+                }
+                if (ok) {
+                    runCatching { dir.deleteRecursively() }
+                    markDone(null, created.firstOrNull().orEmpty(), created.firstOrNull().orEmpty(), created, summary)
+                } else {
+                    created.forEach { u -> runCatching { DocumentFile.fromSingleUri(context, Uri.parse(u))?.delete() } }
+                    runCatching { subDir?.delete() }
+                    markDone(dir, "", dir.absolutePath, emptyList(), "$summary · 保存到自定义文件夹失败，文件留在应用目录")
+                }
+            }
+            else -> {
+                val created = mutableListOf<String>()
+                var ok = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                if (ok) {
+                    val folderName = dir.name
+                    for (f in files) {
+                        val isVideo = f.extension.equals("mp4", true)
+                        val collection = if (isVideo) {
+                            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        } else {
+                            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        }
+                        val rel = if (isVideo) {
+                            "${Environment.DIRECTORY_MOVIES}/GreyWolf/$folderName"
+                        } else {
+                            "${Environment.DIRECTORY_PICTURES}/GreyWolf/$folderName"
+                        }
+                        val uri = insertMedia(context, collection, f, f.name, mimeOf(f), rel)
+                        if (uri == null) {
+                            ok = false
+                            break
+                        }
+                        created.add(uri)
+                    }
+                }
+                if (ok) {
+                    runCatching { dir.deleteRecursively() }
+                    val noteText = summary + " · 已保存到相册" +
+                        if (live > 0) "（实况在 Movies/GreyWolf）" else ""
+                    markDone(null, created.firstOrNull().orEmpty(), created.firstOrNull().orEmpty(), created, noteText)
+                } else {
+                    created.forEach { u -> runCatching { context.contentResolver.delete(Uri.parse(u), null, null) } }
+                    markDone(dir, "", dir.absolutePath, emptyList(), "$summary · 写入相册失败，文件留在应用目录")
+                }
+            }
+        }
+    }
+
+    /** 写入相册（MediaStore），返回新条目 Uri；Android 9 及以下返回 null 由调用方兜底 */
+    private fun insertMedia(
+        context: Context,
+        collection: Uri,
+        file: File,
+        displayName: String,
+        mime: String,
+        relPath: String
+    ): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { it.copyTo(out, 256 * 1024) }
+            } ?: throw IOException("无法写入相册")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return uri.toString()
+        } catch (_: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            return null
+        }
+    }
+
+    private fun imagesToJson(images: List<DouyinImage>): JSONArray {
+        val arr = JSONArray()
+        for (img in images) {
+            arr.put(
+                JSONObject().apply {
+                    put("url", img.url)
+                    put("videoUrl", img.videoUrl)
+                    put("width", img.width)
+                    put("height", img.height)
+                }
+            )
+        }
+        return arr
+    }
+
+    private fun imagesFromJson(arr: JSONArray?): List<DouyinImage> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<DouyinImage>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url")
+            if (url.isEmpty()) continue
+            out.add(DouyinImage(url, o.optString("videoUrl"), o.optInt("width"), o.optInt("height")))
+        }
+        return out
     }
 
     /**
@@ -1092,14 +1612,27 @@ object DownloadManager {
 
     /** 删除任务时顺带清掉相册或自定义目录里的文件 */
     private fun deleteOutput(context: Context?, task: DownloadTask) {
+        if (context == null) return
+        // 图文作品有多个文件：逐个删除，避免只删掉第一张
+        if (task.isSlides) {
+            task.outputUris.toList().forEach { uri ->
+                runCatching {
+                    when {
+                        uri.startsWith("content://com.android.providers.media") ||
+                            uri.contains("/media/") -> context.contentResolver.delete(Uri.parse(uri), null, null)
+                        else -> DocumentFile.fromSingleUri(context, Uri.parse(uri))?.delete()
+                    }
+                }
+            }
+            return
+        }
         val uri = task.outputUri
-        if (uri.isNotEmpty() && context != null) {
+        if (uri.isNotEmpty()) {
             runCatching {
                 when {
                     uri.startsWith("content://com.android.providers.media") ||
-                        uri.contains("/media/") -> context.contentResolver.delete(android.net.Uri.parse(uri), null, null)
-                    else -> androidx.documentfile.provider.DocumentFile
-                        .fromSingleUri(context, android.net.Uri.parse(uri))?.delete()
+                        uri.contains("/media/") -> context.contentResolver.delete(Uri.parse(uri), null, null)
+                    else -> DocumentFile.fromSingleUri(context, Uri.parse(uri))?.delete()
                 }
             }
         }

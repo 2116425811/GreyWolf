@@ -1,4 +1,5 @@
 import com.example.pachong.data.DownloadManager
+import com.example.pachong.data.DownloadPrefs
 import java.io.File
 import java.security.MessageDigest
 
@@ -84,7 +85,7 @@ fun main(args: Array<String>) {
     if (mode == "list") {
         println("TASKS=${DownloadManager.tasks.size}")
         DownloadManager.tasks.forEach { t ->
-            println("T status=${t.status} title=${t.title} key=${t.key} path=${t.outputPath} uri=${t.outputUri} done=${t.downloadedBytes}/${t.totalBytes} err=${t.errorMsg}")
+            println("T status=${t.status} title=${t.title} key=${t.key} path=${t.outputPath} uri=${t.outputUri} done=${t.downloadedBytes}/${t.totalBytes} err=${t.errorMsg} slides=${t.isSlides} uris=${t.outputUris.size} dir=${t.filePath}")
         }
         kotlin.system.exitProcess(0)
     }
@@ -164,6 +165,71 @@ fun main(args: Array<String>) {
         }
         if (finalStatus == "timeout") println("STATUS=timeout")
         kotlin.system.exitProcess(if (finalStatus == "done") 0 else 1)
+    }
+
+    if (mode == "slides" || mode == "slidesgallery") {
+        val base = System.getProperty("test.base") ?: "http://127.0.0.1:18090"
+        val gallery = mode == "slidesgallery"
+        DownloadPrefs.chooseMode(if (gallery) DownloadPrefs.MODE_GALLERY else DownloadPrefs.MODE_PRIVATE)
+        val item = com.example.pachong.data.DouyinItem(
+            awemeId = "7722354685421003647",
+            title = "图文测试：圣诞小埋",
+            author = "小埋",
+            images = listOf(
+                com.example.pachong.data.DouyinImage("$base/s1.jpg", "", 1320, 1006),
+                com.example.pachong.data.DouyinImage("$base/s2.jpg", "$base/s2.mp4", 1280, 720)
+            )
+        )
+        DownloadManager.startDouyinSlides(ctx, item)
+        val deadline = System.currentTimeMillis() + 60_000
+        while (System.currentTimeMillis() < deadline) {
+            val t = DownloadManager.tasks.firstOrNull()
+            if (t != null && (t.status == "done" || t.status == "error")) {
+                println("STATUS=${t.status} downloaded=${t.downloadedBytes} total=${t.totalBytes}")
+                println("ERR=${t.errorMsg}")
+                println("NOTE=${t.note}")
+                println("OUT=${t.outputPath} DIR=${t.filePath} URIS=${t.outputUris.size}")
+                val srcDir = File("data")
+                val sha1 = sha256(File(srcDir, "s1.jpg"))
+                val sha2 = sha256(File(srcDir, "s2.jpg"))
+                val shaLive = sha256(File(srcDir, "s2.mp4"))
+                if (gallery) {
+                    val dir = File(System.getProperty("test.gallerydir")!!)
+                    val names = dir.listFiles()?.map { it.name }?.sorted().orEmpty()
+                    println("GALLERY=" + names.joinToString(","))
+                    println("RELS=" + android.content.ContentResolver.history.joinToString(" ; ") {
+                        it.map["mime_type"] + "|" + it.map["relative_path"]
+                    })
+                    val ok = t.status == "done" && names.size == 3 &&
+                        names.count { it.endsWith(".jpg") } == 2 && names.count { it.endsWith(".mp4") } == 1 &&
+                        dir.listFiles()!!.any { it.name.endsWith(".jpg") && sha256(it) == sha1 } &&
+                        dir.listFiles()!!.any { it.name.endsWith(".jpg") && sha256(it) == sha2 } &&
+                        dir.listFiles()!!.any { it.name.endsWith(".mp4") && sha256(it) == shaLive } &&
+                        t.outputUris.size == 3 && t.filePath.isEmpty() && !File(appDir, "Movies").walkTopDown().any { it.isFile }
+                    println("GALLERY_OK=$ok")
+                    DownloadManager.remove(t.key)
+                    Thread.sleep(500)
+                    val left = dir.listFiles()?.size ?: 0
+                    println("AFTER_REMOVE galleryLeft=$left tasks=${DownloadManager.tasks.size} stagingFiles=${File(appDir, "Movies").walkTopDown().count { it.isFile }}")
+                    kotlin.system.exitProcess(if (ok && left == 0 && DownloadManager.tasks.isEmpty()) 0 else 1)
+                }
+                val dir = File(t.outputPath)
+                val names = dir.listFiles()?.map { it.name }?.sorted().orEmpty()
+                println("FILES=" + names.joinToString(","))
+                val ok = t.status == "done" && names == listOf("01.jpg", "02.jpg", "02_实况.mp4") &&
+                    sha256(File(dir, "01.jpg")) == sha1 && sha256(File(dir, "02.jpg")) == sha2 &&
+                    sha256(File(dir, "02_实况.mp4")) == shaLive && t.outputUri.isEmpty() && t.outputUris.isEmpty()
+                println("PRIVATE_OK=$ok")
+                // 完成后再次点击不应新建重复任务
+                DownloadManager.startDouyinSlides(ctx, item)
+                Thread.sleep(300)
+                println("TASKS_AFTER_RECLICK=${DownloadManager.tasks.size} STATUS=${DownloadManager.tasks.firstOrNull()?.status}")
+                kotlin.system.exitProcess(if (ok && DownloadManager.tasks.size == 1) 0 else 1)
+            }
+            Thread.sleep(50)
+        }
+        println("STATUS=timeout")
+        kotlin.system.exitProcess(1)
     }
 
     val tBvid = System.getProperty("test.bvid") ?: "BVtest"
