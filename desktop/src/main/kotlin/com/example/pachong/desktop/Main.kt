@@ -15,11 +15,15 @@ fun main(args: Array<String>) {
     if (args.isNotEmpty()) {
         when (args[0]) {
             "--version" -> {
-                println("GreyWolf Desktop 1.0.0")
+                println("GreyWolf Desktop 1.0.3")
                 return
             }
             "--dytest" -> {
                 runDyTest(args.drop(1).joinToString(" "))
+                exitProcess(0)
+            }
+            "--dyimgtest" -> {
+                runDySlidesCli(args.drop(1).joinToString(" "))
                 exitProcess(0)
             }
             "--dlbili" -> {
@@ -62,10 +66,45 @@ private fun runDyTest(text: String) {
         val r = DouyinDesktop.resolve(text) { println("[progress] $it") }
         r.items.forEach { item ->
             println("OK title=${item.title}")
-            println("   author=${item.author} default=${item.quality}")
-            item.qualities.forEach { println("   - ${it.label}  ${it.url.take(90)}") }
+            println("   author=${item.author} default=${item.quality}${if (item.isSlides) " (slides=${item.images.size})" else ""}")
+            if (item.isSlides) {
+                item.images.forEachIndexed { i, im ->
+                    println("   - [${i + 1}] ${im.width}x${im.height} img=${im.url.take(90)}")
+                    if (im.videoUrl.isNotEmpty()) println("         实况=${im.videoUrl.take(90)}")
+                }
+            } else {
+                item.qualities.forEach { println("   - ${it.label}  ${it.url.take(90)}") }
+            }
         }
         r.errors.forEach { println("ERR $it") }
+    } catch (t: Throwable) {
+        println("FATAL ${t.message}")
+        t.printStackTrace()
+    } finally {
+        DouyinBrowser.closeSession()
+    }
+}
+
+/** 命令行自测：解析一条图文作品并走下载引擎把图片存到下载目录（调试用） */
+private fun runDySlidesCli(text: String) {
+    try {
+        val r = DouyinDesktop.resolve(text) { println("[progress] $it") }
+        r.errors.forEach { println("ERR $it") }
+        val item = r.items.firstOrNull { it.isSlides } ?: run { println("NO_SLIDES"); return }
+        println("SLIDES title=${item.title} count=${item.images.size} live=${item.images.count { it.videoUrl.isNotEmpty() }}")
+        DownloadEngine.startDouyinSlides(item.title, item.awemeId, item.images)
+        val t = DownloadEngine.tasks.first()
+        val deadline = System.currentTimeMillis() + 180_000
+        var last = ""
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(300)
+            val line = "${t.status} ${t.downloadedBytes}/${t.totalBytes} err=${t.errorMsg}"
+            if (line != last) { println(line); last = line }
+            if (t.status == "done" || t.status == "error") break
+        }
+        println("output=${t.outputPath}")
+        val dir = File(t.outputPath)
+        if (dir.isDirectory) dir.listFiles()?.sortedBy { it.name }?.forEach { println("   ${it.name} ${it.length()} bytes") }
     } catch (t: Throwable) {
         println("FATAL ${t.message}")
         t.printStackTrace()

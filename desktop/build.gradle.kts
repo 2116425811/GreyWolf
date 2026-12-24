@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.example.pachong"
-version = "1.0.2"
+version = "1.0.3"
 
 dependencies {
     // Compose Multiplatform（桌面）：显式坐标，按当前系统解析对应桌面运行时
@@ -35,7 +35,7 @@ compose.desktop {
             modules("java.net.http")
             targetFormats(TargetFormat.Msi)
             packageName = "GreyWolf"
-            packageVersion = "1.0.2"
+            packageVersion = "1.0.3"
             // 注意：description 保持 ASCII。中文 Windows + JDK17 下 jpackage 以系统编码读取参数文件，含中文会报 "Input length = 1"
             description = "GreyWolf - Bilibili / Douyin video parser and downloader (Desktop)"
             vendor = "GreyWolf"

@@ -113,17 +113,19 @@ fun DouyinScreen(state: AppState) {
             val r = withContext(Dispatchers.IO) {
                 DouyinDesktop.resolve(text) { msg -> progress = msg }
             }
+            // 重复解析同一作品时替换旧结果，避免列表出现重复 key
+            results.removeAll { old -> r.items.any { it.awemeId == old.awemeId } }
             results.addAll(0, r.items)
             errors.addAll(r.errors)
             if (r.items.isNotEmpty()) input = ""
             progress = ""
             parsing = false
-            if (r.items.isNotEmpty()) state.notify("解析到 ${r.items.size} 个视频")
+            if (r.items.isNotEmpty()) state.notify("解析到 ${r.items.size} 个作品")
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("抖音无水印解析", "粘贴分享链接或视频 ID，解析出无水印地址与多档清晰度（4K / 2K / 1080P …）") {}
+        ScreenHeader("抖音无水印解析", "粘贴分享链接或视频 ID，支持视频（4K / 2K / 1080P …）与图文作品（按原图保存到单独文件夹）") {}
 
         // 登录态与输入区
         Column(Modifier.padding(horizontal = 24.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -194,7 +196,7 @@ fun DouyinScreen(state: AppState) {
         if (results.isEmpty()) {
             CenterBox {
                 if (parsing) {
-                    Text("正在通过浏览器抓取视频详情，请稍候…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("正在通过浏览器抓取作品详情，请稍候…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     Text("解析结果会显示在这里", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
@@ -210,7 +212,8 @@ fun DouyinScreen(state: AppState) {
                 contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(results, key = { it.awemeId + it.playUrl.hashCode() }) { item ->
+                items(results, key = { it.awemeId + ":" + it.playUrl.hashCode() }) { item ->
+                    val isSlides = item.isSlides
                     val qualities = item.qualities.ifEmpty {
                         listOf(DouyinQuality(item.quality.ifEmpty { "原画" }, item.playUrl))
                     }
@@ -225,7 +228,7 @@ fun DouyinScreen(state: AppState) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             RemoteImage(
                                 item.coverUrl,
-                                Modifier.width(210.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))
+                                Modifier.width(210.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
@@ -236,28 +239,53 @@ fun DouyinScreen(state: AppState) {
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "@${item.author.ifEmpty { "未知作者" }}  ·  ID ${item.awemeId}",
+                                    "@${item.author.ifEmpty { "未知作者" }}  ·  ${if (isSlides) "图文" else "视频"} ID ${item.awemeId}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    SelectorBox(
-                                        label = "清晰度",
-                                        options = qualities,
-                                        selectedIndex = idx,
-                                        optionText = { it.label },
-                                        onSelect = { selectedQuality[item.awemeId] = it }
-                                    )
-                                    Button(onClick = {
-                                        DownloadEngine.startDouyin(q.url, item.title, q.label, item.awemeId)
-                                        state.notify("已加入下载列表：${item.title}")
-                                    }) {
-                                        Icon(Icons.Default.Download, null, Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("下载")
+                                    if (isSlides) {
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                "${item.quality} · 原图无水印",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Button(onClick = {
+                                            DownloadEngine.startDouyinSlides(item.title, item.awemeId, item.images)
+                                            state.notify("已加入下载列表：${item.title}")
+                                        }) {
+                                            Icon(Icons.Default.Download, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("下载全部")
+                                        }
+                                    } else {
+                                        SelectorBox(
+                                            label = "清晰度",
+                                            options = qualities,
+                                            selectedIndex = idx,
+                                            optionText = { it.label },
+                                            onSelect = { selectedQuality[item.awemeId] = it }
+                                        )
+                                        Button(onClick = {
+                                            DownloadEngine.startDouyin(q.url, item.title, q.label, item.awemeId)
+                                            state.notify("已加入下载列表：${item.title}")
+                                        }) {
+                                            Icon(Icons.Default.Download, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("下载")
+                                        }
                                     }
-                                    OutlinedButton(onClick = { DesktopOps.browse("https://www.douyin.com/video/${item.awemeId}") }) {
+                                    OutlinedButton(onClick = {
+                                        DesktopOps.browse(if (isSlides) "https://www.douyin.com/note/${item.awemeId}" else "https://www.douyin.com/video/${item.awemeId}")
+                                    }) {
                                         Icon(Icons.Default.OpenInNew, null, Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("打开网页")
@@ -274,9 +302,12 @@ fun DouyinScreen(state: AppState) {
 
 @Composable
 fun DouyinDetailScreen(state: AppState, item: DouyinItem) {
+    val isSlides = item.isSlides
+    val liveCount = item.images.count { it.videoUrl.isNotEmpty() }
     val qualities = item.qualities.ifEmpty { listOf(DouyinQuality(item.quality.ifEmpty { "原画" }, item.playUrl)) }
     var idx by remember(item) { mutableStateOf(qualities.indexOfFirst { it.url == item.playUrl }.coerceAtLeast(0)) }
     val q = qualities[idx.coerceIn(0, qualities.size - 1)]
+    val pageUrl = if (isSlides) "https://www.douyin.com/note/${item.awemeId}" else "https://www.douyin.com/video/${item.awemeId}"
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -284,21 +315,25 @@ fun DouyinDetailScreen(state: AppState, item: DouyinItem) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { state.detail = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-            Text("抖音视频", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+            Text(if (isSlides) "抖音图文" else "抖音视频", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { DesktopOps.browse("https://www.douyin.com/video/${item.awemeId}") }) {
+            OutlinedButton(onClick = { DesktopOps.browse(pageUrl) }) {
                 Icon(Icons.Default.OpenInNew, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("打开网页")
             }
             Spacer(Modifier.width(8.dp))
             Button(onClick = {
-                DownloadEngine.startDouyin(q.url, item.title, q.label, item.awemeId)
+                if (isSlides) {
+                    DownloadEngine.startDouyinSlides(item.title, item.awemeId, item.images)
+                } else {
+                    DownloadEngine.startDouyin(q.url, item.title, q.label, item.awemeId)
+                }
                 state.notify("已加入下载列表：${item.title}")
             }) {
                 Icon(Icons.Default.Download, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("下载 ${q.label}")
+                Text(if (isSlides) "下载全部（${item.images.size} 张）" else "下载 ${q.label}")
             }
         }
         Row(
@@ -311,7 +346,7 @@ fun DouyinDetailScreen(state: AppState, item: DouyinItem) {
                 Text(item.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, lineHeight = 30.sp)
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "@${item.author.ifEmpty { "未知作者" }}  ·  视频 ID ${item.awemeId}",
+                    "@${item.author.ifEmpty { "未知作者" }}  ·  ${if (isSlides) "图文" else "视频"} ID ${item.awemeId}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -323,21 +358,35 @@ fun DouyinDetailScreen(state: AppState, item: DouyinItem) {
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                 ) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SelectorBox(
-                            label = "清晰度（共 ${qualities.size} 档）",
-                            options = qualities,
-                            selectedIndex = idx,
-                            optionText = { it.label },
-                            onSelect = { idx = it }
-                        )
-                        Text(
-                            "无 watermark 地址来自网页版 aweme detail 接口，下载时自动携带 Referer。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (isSlides) {
+                            Text(item.quality, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                            Text(
+                                "共 ${item.images.size} 张图片" +
+                                    (if (liveCount > 0) "（含 $liveCount 段实况）" else "") +
+                                    "，按 01.jpg、02.jpg… 保存到以作品标题命名的文件夹，原图无水印。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            SelectorBox(
+                                label = "清晰度（共 ${qualities.size} 档）",
+                                options = qualities,
+                                selectedIndex = idx,
+                                optionText = { it.label },
+                                onSelect = { idx = it }
+                            )
+                            Text(
+                                "无 watermark 地址来自网页版 aweme detail 接口，下载时自动携带 Referer。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
-                HintCard("抖音下载：所选清晰度的地址可直接下载为 MP4（已去除水印）。完成后在左侧「下载」里用系统默认播放器打开，或点「打开所在文件夹」。")
+                HintCard(
+                    if (isSlides) "抖音图文下载：每张图片取无水印原图，实况图会同时保存对应视频（01_实况.mp4）。完成后在左侧「下载」里点「打开文件夹」。"
+                    else "抖音下载：所选清晰度的地址可直接下载为 MP4（已去除水印）。完成后在左侧「下载」里用系统默认播放器打开，或点「打开所在文件夹」。"
+                )
             }
         }
     }

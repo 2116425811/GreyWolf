@@ -451,13 +451,24 @@ object DouyinDesktop {
         return try {
             val s = DouyinBrowser.session(headless = true)
             val sid = s.page()
+            // 先清掉上一个作品残留的捕获结果，避免复用同一标签页时误读旧数据
+            runCatching {
+                s.cdp.call(
+                    "Runtime.evaluate",
+                    JSONObject().put("expression", "window.__dyDetail='';window.__dyNoteResult='';").put("returnByValue", true),
+                    sid,
+                    5
+                )
+            }
             s.cdp.call("Page.navigate", JSONObject().put("url", "https://www.douyin.com/video/$awemeId"), sid, 20)
+            val pollExpr = "(function(){var d=window.__dyDetail||'';if(d)return d;" +
+                "try{return window.__dyPickNote?window.__dyPickNote(\"$awemeId\"):'';}catch(e){return '';}})()"
             val deadline = System.currentTimeMillis() + PAGE_TIMEOUT_MS
             while (System.currentTimeMillis() < deadline) {
                 Thread.sleep(700)
                 val r = s.cdp.call(
                     "Runtime.evaluate",
-                    JSONObject().put("expression", "(window.__dyDetail||'')").put("returnByValue", true),
+                    JSONObject().put("expression", pollExpr).put("returnByValue", true),
                     sid,
                     10
                 )
@@ -604,6 +615,52 @@ private const val HOOK_JS = """
         }
       } catch(e) {}
       return xs.apply(this, arguments);
+    };
+    // 图文作品（/note/{id}）页面不会请求 aweme/detail，详情直接内嵌在 SSR 流式脚本
+    // self.__pace_f.push([1,"7:[...{\"awemeId\":\"...\",\"aweme\":{...detail...}}..."]]) 里。
+    // 这里从脚本中解出 aweme 对象（把 RSC 的 undefined 占位符字符串替换成 null），包装成 aweme_detail 返回给 Kotlin。
+    window.__dyPickNote = function(id){
+      try {
+        if (window.__dyNoteResult) return window.__dyNoteResult;
+        var idStr = String(id);
+        var idJson = '"' + idStr + '"';
+        var ss = document.scripts;
+        for (var i = 0; i < ss.length; i++) {
+          var t = ss[i].textContent || '';
+          if (t.indexOf('__pace_f.push') < 0 || t.indexOf(idStr) < 0 || t.indexOf('aweme') < 0) continue;
+          var m = t.match(/push\(\[1,"([\s\S]*)"\]\)/);
+          if (!m) continue;
+          var dec = JSON.parse('"' + m[1] + '"');
+          if (dec.indexOf('"aweme":') < 0 || dec.indexOf(idJson) < 0) continue;
+          var k = dec.indexOf('"aweme":');
+          var start = dec.indexOf('{', k + 8);
+          if (start < 0) continue;
+          var depth = 0, inStr = false, esc = false, end = -1;
+          for (var j = start; j < dec.length; j++) {
+            var c = dec[j];
+            if (inStr) {
+              if (esc) esc = false;
+              else if (c === '\\') esc = true;
+              else if (c === '"') inStr = false;
+            } else {
+              if (c === '"') inStr = true;
+              else if (c === '{') depth++;
+              else if (c === '}') { depth--; if (depth === 0) { end = j + 1; break; } }
+            }
+          }
+          if (end < 0) continue;
+          var aw = dec.slice(start, end);
+          var undef = '"' + String.fromCharCode(36) + 'undefined"';
+          aw = aw.split(undef).join('null');
+          var obj = JSON.parse(aw);
+          if (!obj || !obj.detail) continue;
+          var det = obj.detail;
+          if (det.awemeId && String(det.awemeId) !== idStr) continue;
+          window.__dyNoteResult = JSON.stringify({ aweme_detail: det });
+          return window.__dyNoteResult;
+        }
+      } catch(e) {}
+      return '';
     };
   } catch(e) {}
 })();

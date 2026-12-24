@@ -43,18 +43,31 @@ data class QualityOption(val qn: Int, val desc: String)
 /** 抖音清晰度档位（play_addr 地址自带签名，可直接下载/播放） */
 data class DouyinQuality(val label: String, val url: String)
 
-/** 抖音无水印视频条目 */
+/** 抖音图文里的单张图片；实况图会同时带一段视频 */
+data class DouyinImage(
+    val url: String,
+    val videoUrl: String = "",
+    val width: Int = 0,
+    val height: Int = 0
+)
+
+/** 抖音无水印作品条目（普通视频 / 图文） */
 data class DouyinItem(
     val awemeId: String,
     val title: String,
     val coverUrl: String = "",
-    val playUrl: String,
+    val playUrl: String = "",
     val author: String = "",
-    /** 默认清晰度标签，如「1080P H.264」 */
+    /** 默认清晰度标签，如「1080P H.264」；图文为「图文 N 张」 */
     val quality: String = "",
-    /** 全部清晰度，按分辨率从高到低 */
-    val qualities: List<DouyinQuality> = emptyList()
-)
+    /** 全部清晰度，按分辨率从高到低（图文为空） */
+    val qualities: List<DouyinQuality> = emptyList(),
+    /** 图文作品的图片列表；为空表示普通视频 */
+    val images: List<DouyinImage> = emptyList()
+) {
+    val isSlides: Boolean get() = images.isNotEmpty()
+    val hasLiveImages: Boolean get() = images.any { it.videoUrl.isNotEmpty() }
+}
 
 /** 下载任务（含 Compose 可观察状态） */
 class DownloadTask(

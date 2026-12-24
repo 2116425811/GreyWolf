@@ -34,7 +34,7 @@ Kotlin + Jetpack Compose 写的安卓视频客户端，B站 与 抖音 两条独
 `desktop/` 是一个独立的 Compose Desktop 工程，不依赖 `app/`：数据层（`Models` / `BiliApi` / `DouyinApi` / `QrCode`）已内置在 `desktop/src/main/kotlin/com/example/pachong/data/`。
 
 - B站：热门、搜索、视频详情（清晰度 / 多分P 选集），设置内扫码登录（保存 SESSDATA）
-- 抖音：无水印解析（需先「抖音登录」）；用本机 Edge / Chrome 的独立配置目录经 CDP 打开网页版，截获页面自身发出的 detail 请求
+- 抖音：无水印解析（需先「抖音登录」）；用本机 Edge / Chrome 的独立配置目录经 CDP 打开网页版，截获页面自身发出的 detail 请求。支持普通视频（多档清晰度）与图文作品（每张无水印原图按 `01.jpg`… 保存到以标题命名的文件夹，实况图同时保存 `01_实况.mp4`）
 - 下载：较低清晰度直接下 MP4；1080P 及以上走 DASH，音频视频分别下载后用 ffmpeg 无损合并；下载页显示进度 / 速度，可取消、删除、打开文件或所在文件夹
 - 设置：下载目录、主题（跟随系统 / 浅色 / 深色）、运行环境检测
 

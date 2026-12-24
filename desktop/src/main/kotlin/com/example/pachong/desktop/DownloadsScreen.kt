@@ -138,8 +138,12 @@ private fun TaskCard(state: AppState, t: DlTask) {
                         TextButton(onClick = { DownloadEngine.remove(t, false) }) { Text("移除") }
                     }
                     "done" -> {
-                        OutlinedButton(onClick = { DesktopOps.openFile(t.outputPath) }) { Text("打开文件") }
-                        TextButton(onClick = { DesktopOps.openFolder(t.outputPath) }) { Text("打开所在文件夹") }
+                        if (t.isSlides) {
+                            OutlinedButton(onClick = { DesktopOps.openFolder(t.outputPath) }) { Text("打开文件夹") }
+                        } else {
+                            OutlinedButton(onClick = { DesktopOps.openFile(t.outputPath) }) { Text("打开文件") }
+                            TextButton(onClick = { DesktopOps.openFolder(t.outputPath) }) { Text("打开所在文件夹") }
+                        }
                         TextButton(onClick = {
                             DownloadEngine.remove(t, true)
                             state.notify("已删除：${t.title}")

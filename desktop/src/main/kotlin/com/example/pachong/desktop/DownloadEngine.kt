@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.example.pachong.data.BiliApi
 import com.example.pachong.data.DashStreams
 import com.example.pachong.data.DouyinApi
+import com.example.pachong.data.DouyinImage
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -28,8 +29,11 @@ class DlTask(
     val qn: Int = 0,
     val dyUrl: String = "",
     val dyQuality: String = "",
-    val dyAwemeId: String = ""
+    val dyAwemeId: String = "",
+    /** 非空表示这是抖音图文任务，按图片列表批量下载到单独文件夹 */
+    val dyImages: List<DouyinImage> = emptyList()
 ) {
+    val isSlides: Boolean get() = dyImages.isNotEmpty()
     /** pending / downloading / merging / done / error */
     var status by mutableStateOf("pending")
     var totalBytes by mutableStateOf(0L)
@@ -82,8 +86,25 @@ object DownloadEngine {
         pool.submit { runDouyin(task) }
     }
 
+    /** 图文作品：所有图片（含实况视频）保存到下载目录下以标题命名的文件夹 */
+    fun startDouyinSlides(title: String, awemeId: String, images: List<DouyinImage>) {
+        if (images.isEmpty()) return
+        val key = "dy:slides:$awemeId"
+        val task = tasks.firstOrNull { it.key == key }
+            ?: DlTask(
+                key, title, false,
+                dyQuality = "图文 ${images.size} 张" + if (images.any { it.videoUrl.isNotEmpty() }) " · 含实况" else "",
+                dyAwemeId = awemeId,
+                dyImages = images
+            ).also { tasks.add(0, it) }
+        if (task.status == "downloading" || task.status == "merging" || task.status == "done") return
+        reset(task)
+        pool.submit { runDouyinSlides(task) }
+    }
+
     fun retry(task: DlTask, sessdata: String?) {
         if (task.isBili) startBili(task.bvid, task.cid, task.epId, task.qn, task.title, sessdata)
+        else if (task.isSlides) startDouyinSlides(task.title, task.dyAwemeId, task.dyImages)
         else startDouyin(task.dyUrl, task.title, task.dyQuality, task.dyAwemeId)
     }
 
@@ -95,7 +116,10 @@ object DownloadEngine {
     }
 
     fun remove(task: DlTask, deleteFile: Boolean) {
-        if (deleteFile && task.outputPath.isNotEmpty()) runCatching { File(task.outputPath).delete() }
+        if (deleteFile && task.outputPath.isNotEmpty()) runCatching {
+            val f = File(task.outputPath)
+            if (task.isSlides) f.deleteRecursively() else f.delete()
+        }
         tasks.remove(task)
     }
 
@@ -262,6 +286,70 @@ object DownloadEngine {
         }
     }
 
+    /** 抖音图文：逐张下载图片到「下载目录/<标题>/01.jpg…」，实况图另存「01_实况.mp4」；全部写完后才算完成 */
+    private fun runDouyinSlides(task: DlTask) {
+        val headers = mapOf(
+            "User-Agent" to DouyinApi.DESKTOP_UA,
+            "Referer" to "https://www.douyin.com/"
+        )
+        val tmp = File(AppPaths.cacheDir, "dy_${md5(task.key)}.part").also { it.delete() }
+        var dir: File? = null
+        try {
+            task.status = "downloading"
+            task.errorMsg = ""
+            task.totalBytes = 0L
+            task.downloadedBytes = 0L
+            task.speedBps = 0L
+            // 先 HEAD 探测各文件大小，多文件进度条才不会先到 100% 再往回跳
+            val allUrls = task.dyImages.flatMap { img ->
+                listOf(img.url) + listOfNotNull(img.videoUrl.takeIf { it.isNotEmpty() })
+            }
+            val probed = allUrls.sumOf { probeSize(it, headers) }
+            if (probed > 0) task.totalBytes = probed
+
+            val baseName = sanitizeFileName(task.title).ifEmpty { "抖音图文_${task.dyAwemeId}" }
+            dir = uniqueDir(baseName)
+            if (!dir.mkdirs() && !dir.isDirectory) throw IOException("无法创建保存文件夹：${dir.absolutePath}")
+
+            var doneBytes = 0L
+            for ((i, img) in task.dyImages.withIndex()) {
+                if (task.cancelFlag) throw InterruptedIOException("已取消")
+                tmp.delete()
+                downloadStream(listOf(img.url), headers, tmp, task, doneBytes)
+                if (task.cancelFlag) throw InterruptedIOException("已取消")
+                val imgFile = File(dir, "%02d.%s".format(i + 1, imageExt(tmp)))
+                moveFile(tmp, imgFile)
+                doneBytes += imgFile.length()
+
+                if (img.videoUrl.isNotEmpty()) {
+                    tmp.delete()
+                    downloadStream(listOf(img.videoUrl), headers, tmp, task, doneBytes)
+                    if (task.cancelFlag) throw InterruptedIOException("已取消")
+                    val vFile = File(dir, "%02d_实况.mp4".format(i + 1))
+                    moveFile(tmp, vFile)
+                    doneBytes += vFile.length()
+                }
+                task.downloadedBytes = doneBytes
+            }
+
+            val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
+            if (files.isEmpty()) throw IOException("没有下载到任何文件")
+            val total = files.sumOf { it.length() }
+            task.outputPath = dir.absolutePath
+            task.totalBytes = total
+            task.downloadedBytes = total
+            task.speedBps = 0L
+            task.status = "done"
+        } catch (t: Throwable) {
+            tmp.delete()
+            if (dir != null) runCatching { dir.deleteRecursively() }
+            if (task.cancelFlag) return
+            task.status = "error"
+            task.errorMsg = t.message ?: t.javaClass.simpleName
+            task.speedBps = 0L
+        }
+    }
+
     // ==================== 底层 HTTP ====================
 
     /**
@@ -337,6 +425,49 @@ object DownloadEngine {
     }
 
     // ==================== 文件工具 ====================
+
+    /** HEAD 探测文件大小，失败返回 0（仅用于提示进度，不影响下载） */
+    private fun probeSize(url: String, headers: Map<String, String>): Long {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 8000
+                readTimeout = 8000
+                instanceFollowRedirects = true
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            if (conn.responseCode in 200..299) conn.contentLengthLong.coerceAtLeast(0L) else 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    /** 按文件头识别图片/视频真实扩展名，避免把 webp 存成 .jpg、把 mp4 存成 .jpg */
+    private fun imageExt(file: File): String {
+        val head = ByteArray(12)
+        val n = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+        if (n >= 12 && String(head, 4, 4, Charsets.US_ASCII) == "ftyp") return "mp4"
+        if (n >= 3 && head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() && head[2] == 0xFF.toByte()) return "jpg"
+        if (n >= 8 && head[0] == 0x89.toByte() && head[1] == 0x50.toByte() && head[2] == 0x4E.toByte() && head[3] == 0x47.toByte()) return "png"
+        if (n >= 12 && String(head, 0, 4, Charsets.US_ASCII) == "RIFF" && String(head, 8, 4, Charsets.US_ASCII) == "WEBP") return "webp"
+        if (n >= 6 && String(head, 0, 6, Charsets.US_ASCII).startsWith("GIF8")) return "gif"
+        return "jpg"
+    }
+
+    private fun uniqueDir(baseName: String): File {
+        val dir = AppConfig.downloadDir.also { it.mkdirs() }
+        val base = baseName.trim().trimEnd('.', ' ').ifEmpty { "抖音图文" }
+        var f = File(dir, base)
+        var i = 1
+        while (f.exists()) {
+            f = File(dir, "$base ($i)")
+            i++
+        }
+        return f
+    }
 
     private fun uniqueFile(baseName: String): File {
         val dir = AppConfig.downloadDir.also { it.mkdirs() }
