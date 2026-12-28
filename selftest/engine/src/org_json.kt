@@ -35,7 +35,9 @@ class JSONObject {
     fun optString(key: String): String = map[key]?.toString() ?: ""
     fun optString(key: String, fallback: String): String = map[key]?.toString() ?: fallback
     fun optLong(key: String): Long = (map[key] as? Number)?.toLong() ?: 0L
+    fun optDouble(key: String, fallback: Double = 0.0): Double = (map[key] as? Number)?.toDouble() ?: fallback
     fun optInt(key: String): Int = (map[key] as? Number)?.toInt() ?: 0
+    fun optInt(key: String, fallback: Int): Int = (map[key] as? Number)?.toInt() ?: fallback
     fun optBoolean(key: String): Boolean = map[key] as? Boolean ?: false
 
     fun optJSONObject(key: String): JSONObject? = when (val v = map[key]) {

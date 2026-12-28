@@ -93,8 +93,17 @@ object DownloadManager {
                     put("qn", t.qn)
                     put("awemeId", t.awemeId)
                     put("slides", t.isSlides)
+                    put("x", t.isX)
+                    put("xFolder", t.isXFolder)
+                    put("xTweetId", t.xTweetId)
+                    put("xQuality", t.xQuality)
                     if (t.isSlides) {
                         put("images", imagesToJson(t.dyImages))
+                    }
+                    if (t.isXFolder) {
+                        put("xMedia", xMediaToJson(t.xMedia))
+                    }
+                    if (t.isFolder) {
                         val uris = JSONArray()
                         t.outputUris.toList().forEach { uris.put(it) }
                         put("uris", uris)
@@ -127,7 +136,10 @@ object DownloadManager {
                 val o = arr.getJSONObject(i)
                 val path = o.optString("path")
                 val isSlides = o.optBoolean("slides")
-                if (!isSlides && path.isEmpty()) continue
+                val isX = o.optBoolean("x")
+                val isXFolder = o.optBoolean("xFolder")
+                val isFolder = isSlides || isXFolder
+                if (!isFolder && path.isEmpty()) continue
                 val t = DownloadTask(
                     url = o.optString("url"),
                     title = o.optString("title"),
@@ -138,7 +150,12 @@ object DownloadManager {
                     qn = o.optInt("qn"),
                     awemeId = o.optString("awemeId"),
                     isSlides = isSlides,
-                    dyImages = imagesFromJson(o.optJSONArray("images"))
+                    dyImages = imagesFromJson(o.optJSONArray("images")),
+                    isX = isX,
+                    isXFolder = isXFolder,
+                    xTweetId = o.optString("xTweetId"),
+                    xQuality = o.optString("xQuality"),
+                    xMedia = xMediaFromJson(o.optJSONArray("xMedia"))
                 )
                 if (tasks.any { it.key == t.key }) continue
                 val storedStatus = o.optString("status")
@@ -146,8 +163,8 @@ object DownloadManager {
                 val stored = o.optLong("total")
                 val done = o.optLong("done")
 
-                // 图文作品：多文件文件夹，不能按单文件长度判断
-                if (isSlides) {
+                // 多文件文件夹（抖音图文 / X 整组媒体），不能按单文件长度判断
+                if (isFolder) {
                     val urisArr = o.optJSONArray("uris")
                     if (urisArr != null) {
                         for (k in 0 until urisArr.length()) {
@@ -923,6 +940,18 @@ object DownloadManager {
             task.queued = true
             enqueue { runDouyinSlides(context.applicationContext, task) }
             persist()
+        } else if (task.isXFolder) {
+            task.status = "pending"
+            task.errorMsg = ""
+            task.queued = true
+            enqueue { runXFolder(context.applicationContext, task) }
+            persist()
+        } else if (task.isX) {
+            task.status = "pending"
+            task.errorMsg = ""
+            task.queued = true
+            enqueue { runXSingle(context.applicationContext, task) }
+            persist()
         } else if (task.isBili) {
             task.status = "pending"
             task.errorMsg = ""
@@ -941,7 +970,7 @@ object DownloadManager {
         task.conns.toList().forEach { runCatching { it.disconnect() } }
 
         deleteOutput(appContext, task)
-        if (task.isSlides) {
+        if (task.isFolder) {
             if (task.filePath.isNotEmpty()) runCatching { File(task.filePath).deleteRecursively() }
             if (task.outputPath.isNotEmpty() && !task.outputPath.startsWith("content://")) {
                 runCatching { File(task.outputPath).deleteRecursively() }
@@ -1336,7 +1365,7 @@ object DownloadManager {
         else -> "application/octet-stream"
     }
 
-    /** 图文作品按保存位置交付：相册（图片进 Pictures，实况进 Movies）、自定义文件夹或应用私有目录 */
+    /** 抖音图文按保存位置交付：相册（图片进 Pictures，实况进 Movies）、自定义文件夹或应用私有目录 */
     private fun deliverSlides(
         context: Context,
         task: DownloadTask,
@@ -1346,6 +1375,19 @@ object DownloadManager {
     ) {
         val live = files.count { it.extension.equals("mp4", true) }
         val summary = "图文 ${images.size} 张" + if (live > 0) " · 含 $live 段实况" else ""
+        val suffix = if (live > 0) "（实况在 Movies/GreyWolf）" else ""
+        deliverFolder(context, task, dir, files, summary, suffix)
+    }
+
+    /** 多文件文件夹（抖音图文 / X 整组）统一按保存位置交付 */
+    private fun deliverFolder(
+        context: Context,
+        task: DownloadTask,
+        dir: File,
+        files: List<File>,
+        summary: String,
+        gallerySuffix: String = ""
+    ) {
         val total = files.sumOf { it.length() }
 
         fun markDone(folder: File?, uri: String, path: String, uris: List<String>, noteText: String) {
@@ -1431,8 +1473,7 @@ object DownloadManager {
                 }
                 if (ok) {
                     runCatching { dir.deleteRecursively() }
-                    val noteText = summary + " · 已保存到相册" +
-                        if (live > 0) "（实况在 Movies/GreyWolf）" else ""
+                    val noteText = summary + " · 已保存到相册" + gallerySuffix
                     markDone(null, created.firstOrNull().orEmpty(), created.firstOrNull().orEmpty(), created, noteText)
                 } else {
                     created.forEach { u -> runCatching { context.contentResolver.delete(Uri.parse(u), null, null) } }
@@ -1497,6 +1538,469 @@ object DownloadManager {
             val url = o.optString("url")
             if (url.isEmpty()) continue
             out.add(DouyinImage(url, o.optString("videoUrl"), o.optInt("width"), o.optInt("height")))
+        }
+        return out
+    }
+
+    // ==================== X 推文下载 ====================
+
+    /** 开始下载 X 单视频（指定清晰度）；同一推文同一档位只建一个任务 */
+    fun startXSingle(context: Context, item: XItem, quality: XQuality) {
+        val key = "x:video:${item.id}:${quality.label}"
+        val existing = tasks.firstOrNull { it.key == key }
+        if (existing != null) {
+            if (existing.status == "downloading" || existing.status == "pending" ||
+                existing.queued || existing.status == "done"
+            ) return
+            existing.currentUrl = quality.url
+            existing.status = "pending"
+            existing.errorMsg = ""
+            existing.note = ""
+            existing.queued = true
+            enqueue { runXSingle(context.applicationContext, existing) }
+            persist()
+            return
+        }
+        val task = DownloadTask(
+            url = quality.url,
+            title = item.title,
+            isX = true,
+            xTweetId = item.id,
+            xQuality = quality.label
+        )
+        tasks.add(0, task)
+        task.status = "pending"
+        task.queued = true
+        enqueue { runXSingle(context.applicationContext, task) }
+        persist()
+    }
+
+    /** 开始下载 X 整组媒体（多视频 / 图片 / 混合），保存到以标题命名的文件夹 */
+    fun startXFolder(context: Context, item: XItem) {
+        if (item.media.isEmpty()) return
+        val key = "x:folder:${item.id}"
+        val existing = tasks.firstOrNull { it.key == key }
+        if (existing != null) {
+            if (existing.status == "downloading" || existing.status == "pending" ||
+                existing.queued || existing.status == "done"
+            ) return
+            existing.xMedia = item.media
+            existing.status = "pending"
+            existing.errorMsg = ""
+            existing.note = ""
+            existing.queued = true
+            enqueue { runXFolder(context.applicationContext, existing) }
+            persist()
+            return
+        }
+        val task = DownloadTask(
+            url = "",
+            title = item.title,
+            isXFolder = true,
+            xTweetId = item.id,
+            xMedia = item.media
+        )
+        tasks.add(0, task)
+        task.status = "pending"
+        task.queued = true
+        enqueue { runXFolder(context.applicationContext, task) }
+        persist()
+    }
+
+    private fun xQualityTag(label: String): String =
+        label.replace("·", "")
+            .replace(Regex("[^A-Za-z0-9.]+"), "_")
+            .trim('_')
+            .ifEmpty { "video" }
+
+    private fun buildXFile(context: Context, task: DownloadTask): File {
+        val root = DownloadPrefs.stagingDir(context)
+        val dir = File(root, "x_${task.xTweetId}").apply { mkdirs() }
+        val base = sanitizeFileName(task.title).take(40).ifEmpty { "X_${task.xTweetId}" }
+        val file = File(dir, "${base}_${xQualityTag(task.xQuality)}.mp4")
+        task.filePath = file.absolutePath
+        return file
+    }
+
+    private fun applyXHeaders(conn: HttpURLConnection, isPhoto: Boolean = false) {
+        conn.setRequestProperty("User-Agent", XApi.DESKTOP_UA)
+        conn.setRequestProperty("Referer", "https://x.com/")
+        conn.setRequestProperty("Accept", if (isPhoto) "image/avif,image/webp,image/apng,image/*,*/*;q=0.8" else "*/*")
+        conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+    }
+
+    private fun runXSingle(context: Context, task: DownloadTask) {
+        if (task.status == "paused" || task.status == "deleted") {
+            task.queued = false
+            return
+        }
+        val gen = task.generation + 1
+        task.generation = gen
+        task.queued = false
+        val url = task.currentUrl.ifEmpty { task.url }
+        if (url.isEmpty()) {
+            ui { if (task.generation == gen) { task.status = "error"; task.errorMsg = "没有可用的视频地址" } }
+            persist()
+            return
+        }
+        try {
+            ui {
+                if (task.generation == gen) {
+                    task.status = "downloading"
+                    task.errorMsg = ""
+                    task.note = ""
+                    task.outputUri = ""
+                    task.localFile = null
+                }
+            }
+            val file = if (task.filePath.isNotEmpty()) File(task.filePath) else buildXFile(context, task)
+            val start = if (file.exists()) file.length() else 0L
+            val conn = XNet.open(url, CONNECT_TIMEOUT, READ_TIMEOUT)
+            conn.requestMethod = "GET"
+            applyXHeaders(conn)
+            conn.setRequestProperty("Range", if (start > 0) "bytes=$start-" else "bytes=0-")
+            task.conns.add(conn)
+            var total = -1L
+            try {
+                val code = conn.responseCode
+                when (code) {
+                    206 -> {
+                        total = totalFromContentRange(conn.getHeaderField("Content-Range"))
+                        if (total <= 0) {
+                            val len = conn.contentLengthLong
+                            if (len > 0) total = start + len
+                        }
+                    }
+                    200 -> {
+                        if (start > 0) {
+                            file.delete()
+                        }
+                        total = conn.contentLengthLong
+                    }
+                    416 -> {
+                        val t = totalFromContentRange(conn.getHeaderField("Content-Range"))
+                        if (t > 0 && start >= t) {
+                            if (start > t) runCatching { RandomAccessFile(file, "rw").use { it.setLength(t) } }
+                            finishBili(context, task, file, t)
+                            return
+                        }
+                        throw IOException("HTTP 416")
+                    }
+                    else -> throw IOException("HTTP $code ${conn.responseMessage}")
+                }
+                val realStart = if (code == 200) 0L else start
+                ui {
+                    if (task.generation == gen) {
+                        task.totalBytes = if (total > 0) total else 0L
+                        task.downloadedBytes = realStart
+                    }
+                }
+                FileOutputStream(file, true).use { out ->
+                    conn.inputStream.use { input ->
+                        val buf = ByteArray(BUF_SIZE)
+                        var written = realStart
+                        var last = 0L
+                        var tick = 0
+                        while (task.generation == gen && task.status == "downloading") {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            written += r
+                            val now = System.currentTimeMillis()
+                            if (now - last > 200) {
+                                last = now
+                                val w = written
+                                ui { if (task.generation == gen) task.downloadedBytes = w }
+                                if (++tick % 10 == 0) persist()
+                            }
+                        }
+                        val w = written
+                        ui { if (task.generation == gen) task.downloadedBytes = w }
+                    }
+                }
+            } finally {
+                task.conns.remove(conn)
+                runCatching { conn.disconnect() }
+            }
+            if (task.generation != gen) return
+            if (task.status == "paused" || task.status == "deleted") {
+                persist()
+                return
+            }
+            val size = file.length()
+            if (total > 0 && size != total) throw IOException("文件不完整 ${size}B / ${total}B")
+            finishBili(context, task, file, if (total > 0) total else size)
+        } catch (t: Throwable) {
+            if (task.generation != gen) return
+            if (task.status == "paused" || task.status == "deleted") {
+                persist()
+                return
+            }
+            ui {
+                if (task.generation == gen) {
+                    task.status = "error"
+                    task.errorMsg = t.message ?: t.javaClass.simpleName
+                }
+            }
+            persist()
+        }
+    }
+
+    private fun runXFolder(context: Context, task: DownloadTask) {
+        if (task.status == "paused" || task.status == "deleted") {
+            task.queued = false
+            return
+        }
+        val gen = task.generation + 1
+        task.generation = gen
+        task.queued = false
+        val media = task.xMedia
+        if (media.isEmpty()) {
+            ui { if (task.generation == gen) { task.status = "error"; task.errorMsg = "没有可下载的媒体" } }
+            persist()
+            return
+        }
+        try {
+            ui {
+                if (task.generation == gen) {
+                    task.status = "downloading"
+                    task.errorMsg = ""
+                    task.note = ""
+                    task.outputUri = ""
+                    task.outputUris.clear()
+                    task.localFile = null
+                    task.totalBytes = 0L
+                    task.downloadedBytes = 0L
+                }
+            }
+
+            val root = DownloadPrefs.stagingDir(context)
+            val base = sanitizeFileName(task.title).take(40).ifEmpty { "X_${task.xTweetId}" }
+            val reuse = task.filePath.takeIf { it.isNotEmpty() }?.let { File(it) }
+                ?.takeIf { it.parentFile?.absolutePath == root.absolutePath }
+            val dir = reuse ?: uniqueStagingDir(root, base)
+            if (dir.exists()) dir.deleteRecursively()
+            if (!dir.mkdirs()) throw IOException("无法创建保存目录")
+            task.filePath = dir.absolutePath
+
+            var expectedTotal = 0L
+            for (m in media) {
+                expectedTotal += probeXSize(if (m.isVideo) m.bestUrl else m.url)
+            }
+            ui { if (task.generation == gen) task.totalBytes = expectedTotal }
+
+            var completed = 0L
+            var videoNo = 0
+            var gifNo = 0
+            var photoNo = 0
+            for (m in media) {
+                if (task.generation != gen || task.status != "downloading") break
+                val url: String
+                val file: File
+                when (m.type) {
+                    "video" -> {
+                        videoNo++
+                        url = m.bestUrl
+                        file = File(dir, String.format(Locale.US, "视频_%02d.mp4", videoNo))
+                    }
+                    "gif" -> {
+                        gifNo++
+                        url = m.bestUrl
+                        file = File(dir, String.format(Locale.US, "动图_%02d.mp4", gifNo))
+                    }
+                    else -> {
+                        photoNo++
+                        val ext = extFromUrl(m.url).ifEmpty { "jpg" }
+                        url = m.url
+                        file = File(dir, String.format(Locale.US, "图片_%02d.%s", photoNo, ext))
+                    }
+                }
+                if (url.isEmpty()) continue
+                val before = completed
+                completed += downloadXFile(url, file, task, gen, m.type == "photo") { written ->
+                    val t = before + written
+                    ui { if (task.generation == gen && task.status == "downloading") task.downloadedBytes = t }
+                }
+                if (task.generation != gen || task.status != "downloading") break
+                if (m.type == "photo") normalizeImageFile(file)
+            }
+
+            if (task.generation != gen) return
+            if (task.status == "paused" || task.status == "deleted") {
+                persist()
+                return
+            }
+
+            val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
+            if (files.isEmpty()) throw IOException("没有下载到任何文件")
+            val total = files.sumOf { it.length() }
+            ui {
+                if (task.generation == gen) {
+                    task.totalBytes = total
+                    task.downloadedBytes = total
+                }
+            }
+            val summary = XItem(task.xTweetId, task.title, media = media).summary
+            val suffix = if (files.any { it.extension.equals("mp4", true) }) "（视频在 Movies/GreyWolf）" else ""
+            deliverFolder(context, task, dir, files, summary, suffix)
+        } catch (t: Throwable) {
+            if (task.generation != gen) return
+            if (task.status == "paused" || task.status == "deleted") {
+                persist()
+                return
+            }
+            ui {
+                if (task.generation == gen) {
+                    task.status = "error"
+                    task.errorMsg = t.message ?: t.javaClass.simpleName
+                }
+            }
+            persist()
+        }
+    }
+
+    private fun downloadXFile(
+        url: String,
+        file: File,
+        task: DownloadTask,
+        gen: Int,
+        isPhoto: Boolean,
+        onProgress: (Long) -> Unit
+    ): Long {
+        val conn = XNet.open(url, CONNECT_TIMEOUT, READ_TIMEOUT)
+        conn.requestMethod = "GET"
+        applyXHeaders(conn, isPhoto)
+        task.conns.add(conn)
+        try {
+            val code = conn.responseCode
+            if (code != 200 && code != 206) throw IOException("HTTP $code")
+            val expected = conn.contentLengthLong
+            file.parentFile?.mkdirs()
+            var written = 0L
+            FileOutputStream(file, false).use { out ->
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(BUF_SIZE)
+                    var last = 0L
+                    while (true) {
+                        if (task.generation != gen || task.status != "downloading") break
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                        written += r
+                        val now = System.currentTimeMillis()
+                        if (now - last > 200) {
+                            last = now
+                            onProgress(written)
+                        }
+                    }
+                    onProgress(written)
+                }
+            }
+            if (task.generation != gen || task.status != "downloading") return written
+            if (expected > 0 && written != expected) throw IOException("下载不完整（$written/$expected）")
+            return written
+        } finally {
+            task.conns.remove(conn)
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    /** 用 1 字节 Range 请求探测 X 媒体大小（HEAD 常被 CDN/代理拒绝），失败返回 0（不影响下载） */
+    private fun probeXSize(url: String): Long {
+        var conn: HttpURLConnection? = null
+        try {
+            val c = XNet.open(url, CONNECT_TIMEOUT, 15_000)
+            conn = c
+            c.requestMethod = "GET"
+            applyXHeaders(c)
+            c.setRequestProperty("Range", "bytes=0-0")
+            val code = c.responseCode
+            if (code == 206) {
+                val total = totalFromContentRange(c.getHeaderField("Content-Range"))
+                if (total > 0) return total
+            }
+            if (code in 200..299) {
+                val len = c.contentLengthLong
+                if (len > 0) return len
+            }
+            return 0L
+        } catch (_: Throwable) {
+            return 0L
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    private fun xMediaToJson(media: List<XMedia>): JSONArray {
+        val arr = JSONArray()
+        for (m in media) {
+            arr.put(
+                JSONObject().apply {
+                    put("type", m.type)
+                    put("url", m.url)
+                    put("thumbnailUrl", m.thumbnailUrl)
+                    put("width", m.width)
+                    put("height", m.height)
+                    put("duration", m.duration)
+                    put(
+                        "qualities",
+                        JSONArray().apply {
+                            for (q in m.qualities) {
+                                put(
+                                    JSONObject().apply {
+                                        put("label", q.label)
+                                        put("url", q.url)
+                                        put("bitrate", q.bitrate)
+                                        put("width", q.width)
+                                        put("height", q.height)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            )
+        }
+        return arr
+    }
+
+    private fun xMediaFromJson(arr: JSONArray?): List<XMedia> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<XMedia>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val type = o.optString("type")
+            val url = o.optString("url")
+            if (type.isEmpty() || url.isEmpty()) continue
+            val qArr = o.optJSONArray("qualities")
+            val qualities = mutableListOf<XQuality>()
+            if (qArr != null) {
+                for (j in 0 until qArr.length()) {
+                    val q = qArr.optJSONObject(j) ?: continue
+                    val qu = q.optString("url")
+                    if (qu.isEmpty()) continue
+                    qualities.add(
+                        XQuality(
+                            q.optString("label"),
+                            qu,
+                            q.optInt("bitrate"),
+                            q.optInt("width"),
+                            q.optInt("height")
+                        )
+                    )
+                }
+            }
+            out.add(
+                XMedia(
+                    type = type,
+                    url = url,
+                    thumbnailUrl = o.optString("thumbnailUrl"),
+                    width = o.optInt("width"),
+                    height = o.optInt("height"),
+                    duration = o.optDouble("duration", 0.0),
+                    qualities = qualities
+                )
+            )
         }
         return out
     }
@@ -1613,8 +2117,8 @@ object DownloadManager {
     /** 删除任务时顺带清掉相册或自定义目录里的文件 */
     private fun deleteOutput(context: Context?, task: DownloadTask) {
         if (context == null) return
-        // 图文作品有多个文件：逐个删除，避免只删掉第一张
-        if (task.isSlides) {
+        // 多文件任务（图文 / X 整组）有多个文件：逐个删除，避免只删掉第一张
+        if (task.isFolder) {
             task.outputUris.toList().forEach { uri ->
                 runCatching {
                     when {

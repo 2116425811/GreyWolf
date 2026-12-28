@@ -40,6 +40,7 @@ class JSONObject {
     fun optInt(key: String, fallback: Int): Int = (raw(key) as? Number)?.toInt() ?: fallback
     fun optLong(key: String): Long = (raw(key) as? Number)?.toLong() ?: 0L
     fun optLong(key: String, fallback: Long): Long = (raw(key) as? Number)?.toLong() ?: fallback
+    fun optDouble(key: String, fallback: Double = 0.0): Double = (raw(key) as? Number)?.toDouble() ?: fallback
     fun optBoolean(key: String): Boolean = raw(key) as? Boolean ?: false
 
     fun getJSONObject(key: String): JSONObject =

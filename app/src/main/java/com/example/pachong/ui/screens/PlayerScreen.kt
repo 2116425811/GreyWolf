@@ -48,25 +48,32 @@ import com.example.pachong.data.DouyinItem
 import com.example.pachong.data.QualityOption
 import com.example.pachong.data.VideoItem
 import com.example.pachong.data.VideoPage
+import com.example.pachong.data.XApi
+import com.example.pachong.data.XItem
+import com.example.pachong.data.XQuality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 播放源：B站视频 或 抖音无水印视频 */
+/** 播放源：B站视频、抖音无水印视频 或 X 视频 */
 sealed interface PlaySource {
     data class Bili(val video: VideoItem, val sessdata: String?) : PlaySource
     data class Douyin(val item: DouyinItem) : PlaySource
+    data class X(val item: XItem, val quality: XQuality? = null) : PlaySource
 }
 
-/** 通用播放页：B站（清晰度/选集/下载）+ 抖音（无水印/下载） */
+/** 通用播放页：B站（清晰度/选集/下载）+ 抖音（无水印/下载）+ X（多清晰度/下载） */
 @OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 @Composable
 fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isBili = source is PlaySource.Bili
+    val isX = source is PlaySource.X
     val video = (source as? PlaySource.Bili)?.video
     val douyinItem = (source as? PlaySource.Douyin)?.item
+    val xItem = (source as? PlaySource.X)?.item
+    val xInitialQuality = (source as? PlaySource.X)?.quality
     val sessdata = (source as? PlaySource.Bili)?.sessdata
 
     var cid by remember { mutableStateOf(0L) }
@@ -85,6 +92,7 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
     var currentEpIndex by remember { mutableStateOf(0) }
     var currentEpId by remember { mutableStateOf(video?.epId ?: 0L) }
     var douyinQualityIndex by remember { mutableStateOf(0) }
+    var xQualityIndex by remember { mutableStateOf(0) }
 
     fun startDownload(qn: Int? = null, douyinUrl: String? = null) {
         if (isBili) {
@@ -124,6 +132,10 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                 currentPageIndex = 0
                 cid = c
                 selectedQn = qList.firstOrNull { it.qn == selectedQn }?.qn ?: qList.firstOrNull()?.qn ?: 32
+            } else if (isX) {
+                val qs = xItem?.videos?.firstOrNull()?.qualities.orEmpty()
+                xQualityIndex = qs.indexOfFirst { it.url == xInitialQuality?.url }.coerceAtLeast(0)
+                playUrl = qs.getOrNull(xQualityIndex)?.url ?: xItem?.videos?.firstOrNull()?.bestUrl
             } else {
                 // 抖音：默认档位 = 解析时选定的 H.264 最高分辨率，其余档位可在清晰度菜单切换
                 val qs = douyinItem?.qualities.orEmpty()
@@ -161,6 +173,11 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                     put("Referer", "https://www.bilibili.com")
                     if (sessdata != null) put("Cookie", "SESSDATA=$sessdata")
                 }
+            } else if (isX) {
+                buildMap<String, String> {
+                    put("User-Agent", XApi.DESKTOP_UA)
+                    put("Referer", "https://x.com/")
+                }
             } else {
                 buildMap<String, String> {
                     put("User-Agent", "Mozilla/5.0")
@@ -196,7 +213,13 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
     val currentQnDesc = qualities.firstOrNull { it.qn == selectedQn }?.desc ?: "${selectedQn}P"
     val currentDouyinQuality = douyinItem?.qualities?.getOrNull(douyinQualityIndex)?.label
         ?: douyinItem?.quality.orEmpty()
-    val title = if (isBili) video?.title ?: "" else douyinItem?.title ?: ""
+    val xQualities = xItem?.videos?.firstOrNull()?.qualities.orEmpty()
+    val currentXQuality = xQualities.getOrNull(xQualityIndex)?.label.orEmpty()
+    val title = when {
+        isBili -> video?.title ?: ""
+        isX -> xItem?.title ?: ""
+        else -> douyinItem?.title ?: ""
+    }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).clickable { showControls = !showControls }
@@ -302,7 +325,24 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                         }
                     }
                 }
-                if (!isBili && douyinItem != null && douyinItem.qualities.isNotEmpty()) {
+                if (isX && xQualities.isNotEmpty()) {
+                    TextButton(onClick = { showQualityMenu = true }) {
+                        Text(currentXQuality, color = Color.White, fontSize = 13.sp)
+                    }
+                    DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
+                        xQualities.forEachIndexed { idx, q ->
+                            DropdownMenuItem(
+                                text = { Text(q.label) },
+                                onClick = {
+                                    xQualityIndex = idx
+                                    playUrl = q.url
+                                    showQualityMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+                if (!isBili && !isX && douyinItem != null && douyinItem.qualities.isNotEmpty()) {
                     TextButton(onClick = { showQualityMenu = true }) {
                         Text(currentDouyinQuality, color = Color.White, fontSize = 13.sp)
                     }
@@ -332,6 +372,19 @@ fun PlayerScreen(source: PlaySource, onBack: () -> Unit) {
                                 DropdownMenuItem(
                                     text = { Text("${q.desc} 下载") },
                                     onClick = { showDlMenu = false; startDownload(q.qn) }
+                                )
+                            }
+                        } else if (isX) {
+                            xQualities.forEach { q ->
+                                DropdownMenuItem(
+                                    text = { Text("${q.label} 下载") },
+                                    onClick = {
+                                        showDlMenu = false
+                                        xItem?.let {
+                                            DownloadManager.startXSingle(context, it, q)
+                                            Toast.makeText(context, "已开始下载，去下载页查看", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 )
                             }
                         } else {

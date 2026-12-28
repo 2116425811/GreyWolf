@@ -1,5 +1,8 @@
 import com.example.pachong.data.DownloadManager
 import com.example.pachong.data.DownloadPrefs
+import com.example.pachong.data.XItem
+import com.example.pachong.data.XMedia
+import com.example.pachong.data.XQuality
 import java.io.File
 import java.security.MessageDigest
 
@@ -230,6 +233,234 @@ fun main(args: Array<String>) {
         }
         println("STATUS=timeout")
         kotlin.system.exitProcess(1)
+    }
+
+    if (mode == "xproxy") {
+        com.example.pachong.data.XProxyPrefs.init(ctx)
+        var ok = com.example.pachong.data.XProxyPrefs.host.isEmpty() &&
+            com.example.pachong.data.XProxyPrefs.port == 7890 &&
+            com.example.pachong.data.XProxyPrefs.describe().contains("跟随系统") &&
+            com.example.pachong.data.XNet.proxyOrNull() == null
+        com.example.pachong.data.XProxyPrefs.save(ctx, " http://127.0.0.1:7891/path ", 7890)
+        ok = ok && com.example.pachong.data.XProxyPrefs.host == "127.0.0.1" &&
+            com.example.pachong.data.XProxyPrefs.port == 7891 &&
+            com.example.pachong.data.XProxyPrefs.describe() == "手动代理 127.0.0.1:7891" &&
+            com.example.pachong.data.XNet.proxyOrNull() != null
+        val selector = java.net.ProxySelector.getDefault()
+        val xProxy = selector?.select(java.net.URI("https://video.twimg.com/test"))?.firstOrNull()
+        val xProxyOk = xProxy != null && xProxy.type() == java.net.Proxy.Type.HTTP &&
+            xProxy.address() == java.net.InetSocketAddress("127.0.0.1", 7891)
+        println("SELECTOR_XPROXY_OK=$xProxyOk address=${xProxy?.address()}")
+        // 重新 init 应恢复手动代理设置
+        com.example.pachong.data.XProxyPrefs.init(ctx)
+        ok = ok && xProxyOk && com.example.pachong.data.XProxyPrefs.host == "127.0.0.1" &&
+            com.example.pachong.data.XProxyPrefs.port == 7891
+        com.example.pachong.data.XProxyPrefs.clear(ctx)
+        ok = ok && com.example.pachong.data.XProxyPrefs.host.isEmpty() &&
+            com.example.pachong.data.XProxyPrefs.describe().contains("跟随系统") &&
+            com.example.pachong.data.XNet.proxyOrNull() == null &&
+            java.net.ProxySelector.getDefault() !== selector
+        println("XPROXY_OK=$ok")
+        kotlin.system.exitProcess(if (ok) 0 else 1)
+    }
+
+    if (mode == "xsingle") {
+        val base = System.getProperty("test.base") ?: "http://127.0.0.1:18090"
+        DownloadPrefs.chooseMode(DownloadPrefs.MODE_PRIVATE)
+        val item = XItem(
+            id = "2135661712451719216",
+            title = "X单视频测试",
+            author = "medalist_PR",
+            media = listOf(
+                XMedia(
+                    type = "video",
+                    url = "$base/s2.mp4",
+                    width = 1280,
+                    height = 720,
+                    duration = 6.0,
+                    qualities = listOf(
+                        XQuality("1080P · 10.4 Mbps", "$base/s2.mp4", 10_400_000, 1920, 1080),
+                        XQuality("360P · 0.8 Mbps", "$base/s2.mp4", 800_000, 640, 360)
+                    )
+                )
+            )
+        )
+        DownloadManager.startXSingle(ctx, item, item.media[0].qualities[1])
+        val deadline = System.currentTimeMillis() + 60_000
+        var st = "timeout"
+        while (System.currentTimeMillis() < deadline) {
+            val t = DownloadManager.tasks.firstOrNull()
+            if (t != null && (t.status == "done" || t.status == "error")) {
+                st = t.status
+                println("STATUS=${t.status} downloaded=${t.downloadedBytes} total=${t.totalBytes}")
+                println("ERR=${t.errorMsg} NOTE=${t.note}")
+                break
+            }
+            Thread.sleep(50)
+        }
+        val t = DownloadManager.tasks.firstOrNull()
+        val src = File("data/s2.mp4")
+        val out = t?.outputPath?.let { File(it) }
+        val ok = t != null && st == "done" &&
+            t.key == "x:video:2135661712451719216:360P · 0.8 Mbps" &&
+            t.xQuality == "360P · 0.8 Mbps" && t.isX && !t.isXFolder &&
+            t.url == "$base/s2.mp4" && t.currentUrl == "$base/s2.mp4" &&
+            out != null && out.exists() && out.name == "X单视频测试_360P_0.8_Mbps.mp4" &&
+            out.parentFile?.name == "x_2135661712451719216" &&
+            sha256(out) == sha256(src) && out.length() == src.length() &&
+            t.totalBytes == src.length() && t.downloadedBytes == src.length() &&
+            t.outputUri.isEmpty() && t.note.isEmpty()
+        println("OUT=${out?.absolutePath} NAME=${out?.name}")
+        println("SIZE=${out?.length()} EXPECT=${src.length()} SHA_MATCH=${out != null && out.exists() && sha256(out) == sha256(src)}")
+        println("XSINGLE_OK=$ok")
+        // 完成后再次点击同一档位不应新建重复任务
+        DownloadManager.startXSingle(ctx, item, item.media[0].qualities[1])
+        Thread.sleep(300)
+        println("TASKS_AFTER_RECLICK=${DownloadManager.tasks.size}")
+        kotlin.system.exitProcess(if (ok && DownloadManager.tasks.size == 1) 0 else 1)
+    }
+
+    if (mode == "xsinglepause") {
+        val base = System.getProperty("test.base") ?: "http://127.0.0.1:18090"
+        DownloadPrefs.chooseMode(DownloadPrefs.MODE_PRIVATE)
+        val item = XItem(
+            id = "2135661712451719217",
+            title = "X续传测试",
+            media = listOf(
+                XMedia(
+                    type = "video",
+                    url = "$base/media.bin",
+                    qualities = listOf(XQuality("720P · 2.2 Mbps", "$base/media.bin", 2_200_000, 1280, 720))
+                )
+            )
+        )
+        DownloadManager.startXSingle(ctx, item, item.media[0].qualities[0])
+        var paused = false
+        var partialLen = 0L
+        var resumeAt = 0L
+        var pausedOk = false
+        var st = "timeout"
+        val deadline = System.currentTimeMillis() + 120_000
+        while (System.currentTimeMillis() < deadline) {
+            val t = DownloadManager.tasks.firstOrNull()
+            if (t == null) {
+                Thread.sleep(50)
+                continue
+            }
+            if (!paused && t.status == "downloading" && t.downloadedBytes > 3_000_000) {
+                DownloadManager.pause(t.key)
+                paused = true
+                Thread.sleep(600)
+                partialLen = File(t.filePath).length()
+                pausedOk = t.status == "paused" && partialLen > 3_000_000 && partialLen < File("data/media.bin").length()
+                resumeAt = System.currentTimeMillis() + 200
+                println("PAUSED at ${t.downloadedBytes}/${t.totalBytes} fileLen=$partialLen pausedOk=$pausedOk")
+            }
+            if (paused && resumeAt > 0 && System.currentTimeMillis() > resumeAt) {
+                println("RESUMED at fileLen=${File(t.filePath).length()}")
+                DownloadManager.resume(ctx, t.key, null)
+                resumeAt = 0
+            }
+            if (t.status == "done" || t.status == "error") {
+                st = t.status
+                println("STATUS=${t.status} downloaded=${t.downloadedBytes} total=${t.totalBytes}")
+                println("ERR=${t.errorMsg}")
+                break
+            }
+            Thread.sleep(50)
+        }
+        val t = DownloadManager.tasks.firstOrNull()
+        val src = File("data/media.bin")
+        val out = t?.outputPath?.let { File(it) }
+        val ok = st == "done" && pausedOk && out != null && out.exists() &&
+            sha256(out) == sha256(src) && out.length() == src.length()
+        println("SIZE=${out?.length()} EXPECT=${src.length()} SHA_MATCH=${out != null && out.exists() && sha256(out) == sha256(src)}")
+        println("XSINGLE_PAUSE_OK=$ok")
+        kotlin.system.exitProcess(if (ok) 0 else 1)
+    }
+
+    if (mode == "xfolder" || mode == "xfolderGallery") {
+        val base = System.getProperty("test.base") ?: "http://127.0.0.1:18090"
+        val gallery = mode == "xfolderGallery"
+        DownloadPrefs.chooseMode(if (gallery) DownloadPrefs.MODE_GALLERY else DownloadPrefs.MODE_PRIVATE)
+        val item = XItem(
+            id = "1600649710662213632",
+            title = "X整组测试",
+            author = "JocelynVLaidlaw",
+            media = listOf(
+                XMedia("photo", "$base/s1.jpg", width = 1320, height = 1006),
+                XMedia("video", "$base/s2.mp4", qualities = listOf(XQuality("720P", "$base/s2.mp4", 2_200_000, 720, 1280))),
+                XMedia("gif", "$base/s2.mp4", qualities = listOf(XQuality("GIF", "$base/s2.mp4"))),
+                XMedia("photo", "$base/s2.jpg", width = 1280, height = 720)
+            )
+        )
+        DownloadManager.startXFolder(ctx, item)
+        val deadline = System.currentTimeMillis() + 60_000
+        var st = "timeout"
+        while (System.currentTimeMillis() < deadline) {
+            val t = DownloadManager.tasks.firstOrNull()
+            if (t != null && (t.status == "done" || t.status == "error")) {
+                st = t.status
+                println("STATUS=${t.status} downloaded=${t.downloadedBytes} total=${t.totalBytes}")
+                println("ERR=${t.errorMsg}")
+                println("NOTE=${t.note}")
+                break
+            }
+            Thread.sleep(50)
+        }
+        val t = DownloadManager.tasks.firstOrNull()
+        val sha1 = sha256(File("data/s1.jpg"))
+        val sha2 = sha256(File("data/s2.jpg"))
+        val shaMp4 = sha256(File("data/s2.mp4"))
+        val expectedTotal = File("data/s1.jpg").length() + File("data/s2.jpg").length() + 2 * File("data/s2.mp4").length()
+        if (gallery) {
+            val dir = File(System.getProperty("test.gallerydir")!!)
+            val names = dir.listFiles()?.map { it.name }?.sorted().orEmpty()
+            println("GALLERY=" + names.joinToString(","))
+            println("RELS=" + android.content.ContentResolver.history.joinToString(" ; ") {
+                it.map["mime_type"] + "|" + it.map["relative_path"]
+            })
+            val ok = t != null && st == "done" &&
+                t.key == "x:folder:1600649710662213632" && t.isXFolder && !t.isX &&
+                t.xTweetId == "1600649710662213632" &&
+                t.totalBytes == expectedTotal && t.downloadedBytes == expectedTotal &&
+                names == listOf("动图_01.mp4", "图片_01.jpg", "图片_02.jpg", "视频_01.mp4") &&
+                dir.listFiles()!!.any { it.name == "图片_01.jpg" && sha256(it) == sha1 } &&
+                dir.listFiles()!!.any { it.name == "图片_02.jpg" && sha256(it) == sha2 } &&
+                dir.listFiles()!!.any { it.name == "视频_01.mp4" && sha256(it) == shaMp4 } &&
+                dir.listFiles()!!.any { it.name == "动图_01.mp4" && sha256(it) == shaMp4 } &&
+                t.outputUris.size == 4 && t.filePath.isEmpty() &&
+                t.note == "1 段视频 + GIF + 2 张图片 · 已保存到相册（视频在 Movies/GreyWolf）" &&
+                !File(appDir, "Movies").walkTopDown().any { it.isFile }
+            println("XFOLDER_GALLERY_OK=$ok")
+            t?.key?.let { DownloadManager.remove(it) }
+            Thread.sleep(400)
+            val left = dir.listFiles()?.size ?: 0
+            println("AFTER_REMOVE galleryLeft=$left tasks=${DownloadManager.tasks.size}")
+            kotlin.system.exitProcess(if (ok && left == 0 && DownloadManager.tasks.isEmpty()) 0 else 1)
+        } else {
+            val dir = t?.outputPath?.let { File(it) }
+            val names = dir?.listFiles()?.map { it.name }?.sorted().orEmpty()
+            println("FILES=" + names.joinToString(",") + " DIR=${dir?.absolutePath}")
+            val ok = t != null && st == "done" &&
+                t.key == "x:folder:1600649710662213632" && t.isXFolder && !t.isX &&
+                t.totalBytes == expectedTotal && t.downloadedBytes == expectedTotal &&
+                dir != null && dir.isDirectory && dir.name == "X整组测试" &&
+                dir.parentFile?.absolutePath == File(appDir, "Movies").absolutePath &&
+                names == listOf("动图_01.mp4", "图片_01.jpg", "图片_02.jpg", "视频_01.mp4") &&
+                sha256(File(dir, "图片_01.jpg")) == sha1 &&
+                sha256(File(dir, "图片_02.jpg")) == sha2 &&
+                sha256(File(dir, "视频_01.mp4")) == shaMp4 &&
+                sha256(File(dir, "动图_01.mp4")) == shaMp4 &&
+                t.filePath == dir.absolutePath && t.outputUri.isEmpty() && t.outputUris.isEmpty() &&
+                t.note == "1 段视频 + GIF + 2 张图片 · 应用私有目录"
+            println("XFOLDER_PRIVATE_OK=$ok")
+            // 完成后再次点击不应新建重复任务
+            DownloadManager.startXFolder(ctx, item)
+            Thread.sleep(300)
+            println("TASKS_AFTER_RECLICK=${DownloadManager.tasks.size}")
+            kotlin.system.exitProcess(if (ok && DownloadManager.tasks.size == 1) 0 else 1)
+        }
     }
 
     val tBvid = System.getProperty("test.bvid") ?: "BVtest"

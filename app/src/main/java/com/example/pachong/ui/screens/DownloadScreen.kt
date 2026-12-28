@@ -144,7 +144,12 @@ private fun TaskCard(
     ) {
         Column(Modifier.padding(12.dp)) {
             Text(
-                if (task.isSlides) "【图文】${task.title}" else task.title,
+                when {
+                    task.isSlides -> "【图文】${task.title}"
+                    task.isXFolder -> "【X 整组】${task.title}"
+                    task.isX -> "【X】${task.title}"
+                    else -> task.title
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -205,7 +210,7 @@ private fun TaskCard(
                     }
                 }
                 "done" -> {
-                    if (task.isSlides) {
+                    if (task.isFolder) {
                         Text(
                             if (task.note.isNotEmpty()) "已完成 · ${task.note}" else "已完成",
                             style = MaterialTheme.typography.bodySmall,

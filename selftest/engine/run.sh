@@ -18,13 +18,13 @@ sleep 1
 trap 'kill %1 %2 2>/dev/null || true' EXIT
 
 APP=../../app/src/main/java/com/example/pachong/data
-kotlinc src/*.kt "$APP/DownloadManager.kt" "$APP/Models.kt" "$APP/DownloadPrefs.kt" "$APP/DouyinApi.kt" \
+kotlinc src/*.kt "$APP/DownloadManager.kt" "$APP/Models.kt" "$APP/DownloadPrefs.kt" "$APP/DouyinApi.kt" "$APP/XApi.kt" "$APP/XNet.kt" \
   -include-runtime -d "$OUT/test.jar"
 
 run() { echo "=== $1 ==="; shift; java "$@" || true; }
 
-rm -rf build/rN build/rP build/rI build/rD build/rF
-mkdir -p build/rN build/rP build/rI build/rD build/rF
+rm -rf build/rN build/rP build/rI build/rD build/rF build/rXS build/rXP build/rXF build/rXG build/rXProxy build/galleryX
+mkdir -p build/rN build/rP build/rI build/rD build/rF build/rXS build/rXP build/rXF build/rXG build/rXProxy build/galleryX
 
 run "MP4 正常分段" -Dtest.appdir=build/rN -Dtest.url=http://127.0.0.1:18090/media.bin \
   -Dtest.src=data/media.bin -jar "$OUT/test.jar" normal
@@ -47,3 +47,14 @@ echo "--- 重开列表（应恢复为已完成） ---"
 java -Dtest.appdir=build/rS -jar "$OUT/test.jar" list
 run "图文作品（相册，图片进 Pictures / 实况进 Movies）" -Dtest.appdir=build/rG \
   -Dtest.gallerydir=build/gallery -Dtest.base=http://127.0.0.1:18090 -jar "$OUT/test.jar" slidesgallery
+
+run "X 单视频（应用私有目录）" -Dtest.appdir=build/rXS -Dtest.base=http://127.0.0.1:18090 \
+  -jar "$OUT/test.jar" xsingle
+run "X 单视频暂停续传" -Dtest.appdir=build/rXP -Dtest.base=http://127.0.0.1:18090 \
+  -jar "$OUT/test.jar" xsinglepause
+run "X 整组（应用私有目录）" -Dtest.appdir=build/rXF -Dtest.base=http://127.0.0.1:18090 \
+  -jar "$OUT/test.jar" xfolder
+run "X 整组（相册）" -Dtest.appdir=build/rXG -Dtest.gallerydir=build/galleryX -Dtest.base=http://127.0.0.1:18090 \
+  -jar "$OUT/test.jar" xfolderGallery
+run "X 手动代理设置与 ProxySelector" -Dtest.appdir=build/rXProxy \
+  -jar "$OUT/test.jar" xproxy

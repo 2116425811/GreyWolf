@@ -23,6 +23,8 @@ import com.example.pachong.data.DouyinSession
 import com.example.pachong.data.DownloadManager
 import com.example.pachong.data.DownloadPrefs
 import com.example.pachong.data.SearchHistory
+import com.example.pachong.data.XItem
+import com.example.pachong.data.XProxyPrefs
 import com.example.pachong.ui.screens.BiliListScreen
 import com.example.pachong.ui.screens.DouyinLoginScreen
 import com.example.pachong.ui.screens.DouyinScreen
@@ -32,6 +34,7 @@ import com.example.pachong.ui.screens.LoginScreen
 import com.example.pachong.ui.screens.PlaySource
 import com.example.pachong.ui.screens.PlayerScreen
 import com.example.pachong.ui.screens.SearchScreen
+import com.example.pachong.ui.screens.XScreen
 import com.example.pachong.ui.theme.PachongTheme
 
 class MainActivity : ComponentActivity() {
@@ -46,6 +49,7 @@ class MainActivity : ComponentActivity() {
         DownloadManager.init(this)
         DownloadPrefs.init(this)
         SearchHistory.init(this)
+        XProxyPrefs.init(this)
         val sp = getSharedPreferences("bili", MODE_PRIVATE)
         val savedSessdata = sp.getString("sessdata", null)
         setContent {
@@ -59,6 +63,7 @@ class MainActivity : ComponentActivity() {
                 // 提到路由层：切到登录页再返回时，分类 Tab 与抖音解析结果不丢
                 var homeTab by remember { mutableStateOf(0) }
                 val douyinItems = remember { mutableStateListOf<DouyinItem>() }
+                val xItems = remember { mutableStateListOf<XItem>() }
                 var douyinLoggedIn by remember { mutableStateOf(DouyinSession.isLoggedIn()) }
 
                 fun go(route: String) { backStack.add(route) }
@@ -122,6 +127,11 @@ class MainActivity : ComponentActivity() {
                                         onClick = { homeTab = 1 },
                                         icon = { Text("抖音", color = if (homeTab == 1) Color.Unspecified else Color.Gray) }
                                     )
+                                    NavigationBarItem(
+                                        selected = homeTab == 2,
+                                        onClick = { homeTab = 2 },
+                                        icon = { Text("X", color = if (homeTab == 2) Color.Unspecified else Color.Gray) }
+                                    )
                                 }
                             }
                         ) { padding ->
@@ -134,12 +144,18 @@ class MainActivity : ComponentActivity() {
                                     onDownloadClick = { go("download") },
                                     modifier = Modifier.padding(padding)
                                 )
-                            } else {
+                            } else if (homeTab == 1) {
                                 DouyinScreen(
                                     loggedIn = douyinLoggedIn,
                                     onLoginClick = { go("douyinlogin") },
                                     items = douyinItems,
                                     onPlay = { goPlayer(PlaySource.Douyin(it)) },
+                                    modifier = Modifier.padding(padding)
+                                )
+                            } else {
+                                XScreen(
+                                    items = xItems,
+                                    onPlay = { item, quality -> goPlayer(PlaySource.X(item, quality)) },
                                     modifier = Modifier.padding(padding)
                                 )
                             }

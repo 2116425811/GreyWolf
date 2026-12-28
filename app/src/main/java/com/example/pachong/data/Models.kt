@@ -70,6 +70,59 @@ data class DouyinItem(
     val liveCount: Int get() = images.count { it.videoUrl.isNotEmpty() }
 }
 
+/** X 单个视频清晰度档位 */
+data class XQuality(
+    val label: String,
+    val url: String,
+    val bitrate: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0
+)
+
+/** X 推文里的一条媒体：图片 / 视频 / GIF（GIF 实际也是 MP4） */
+data class XMedia(
+    /** video | gif | photo */
+    val type: String,
+    /** 图片原图地址；视频为默认（最高档）MP4 地址 */
+    val url: String,
+    val thumbnailUrl: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val duration: Double = 0.0,
+    /** 视频清晰度档位（从高到低）；图片为空 */
+    val qualities: List<XQuality> = emptyList()
+) {
+    val isVideo: Boolean get() = type == "video" || type == "gif"
+    val isGif: Boolean get() = type == "gif"
+    val bestUrl: String get() = qualities.firstOrNull()?.url ?: url
+}
+
+/** X 推文解析结果 */
+data class XItem(
+    val id: String,
+    val title: String,
+    val author: String = "",
+    val authorName: String = "",
+    val coverUrl: String = "",
+    val createdAt: String = "",
+    val media: List<XMedia> = emptyList()
+) {
+    val videos: List<XMedia> get() = media.filter { it.isVideo }
+    val photos: List<XMedia> get() = media.filter { !it.isVideo }
+    val isSingleVideo: Boolean get() = media.size == 1 && media[0].isVideo
+
+    val summary: String
+        get() {
+            val parts = mutableListOf<String>()
+            val videoOnly = media.count { it.type == "video" }
+            val gifs = media.count { it.isGif }
+            if (videoOnly > 0) parts.add("${videoOnly} 段视频")
+            if (gifs > 0) parts.add(if (gifs == 1) "GIF" else "$gifs 个 GIF")
+            if (photos.isNotEmpty()) parts.add("${photos.size} 张图片")
+            return parts.joinToString(" + ")
+        }
+}
+
 /** 下载任务（含 Compose 可观察状态） */
 class DownloadTask(
     val url: String,
@@ -84,12 +137,27 @@ class DownloadTask(
     /** 是否为抖音图文作品（多文件，保存到单独文件夹） */
     val isSlides: Boolean = false,
     /** 图文任务的图片列表（重试时使用） */
-    var dyImages: List<DouyinImage> = emptyList()
+    var dyImages: List<DouyinImage> = emptyList(),
+    /** 是否为 X 单视频任务 */
+    val isX: Boolean = false,
+    /** 是否为 X 整组媒体（多视频 / 图片 / 混合，多文件保存到单独文件夹） */
+    val isXFolder: Boolean = false,
+    /** X 推文 ID（任务 key 与文件名使用） */
+    val xTweetId: String = "",
+    /** X 单视频选择的清晰度标签 */
+    val xQuality: String = "",
+    /** X 整组任务的媒体列表（重试时使用） */
+    var xMedia: List<XMedia> = emptyList()
 ) {
-    /** 任务唯一标识：B站按视频+分P+清晰度，抖音图文按作品 ID，普通抖音视频沿用地址 */
+    /** 多文件任务（抖音图文 / X 整组媒体）：统一保存到单独文件夹 */
+    val isFolder: Boolean get() = isSlides || isXFolder
+
+    /** 任务唯一标识：B站按视频+分P+清晰度，抖音图文按作品 ID，X 视频按推文+清晰度，X 整组按推文 ID */
     val key: String = when {
         isBili -> "bili:$bvid:$cid:$epId:$qn"
         isSlides -> "dy:slides:$awemeId"
+        isXFolder -> "x:folder:$xTweetId"
+        isX -> "x:video:$xTweetId:$xQuality"
         else -> url
     }
 
